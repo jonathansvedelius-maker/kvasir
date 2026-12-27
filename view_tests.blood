@@ -1,0 +1,109 @@
+namespace kvasir
+
+priv fn click(mut w: ui.Scene<Msg>, mut a: App, x: f32, y: f32) {
+    w.input_with(mut a, .Move { x, y }, draw, on)
+    w.input_with(mut a, .Down { x, y }, draw, on)
+    w.input_with(mut a, .Up { x, y }, draw, on)
+}
+
+priv fn center(w: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = w.rect_of(id) else { return (-1.0, -1.0) }
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+/// One turn of the main loop: draw, then give the keyboard to the top layer.
+priv fn turn(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.Window) {
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    if w.focused() != focus_id(a) {
+        w.input_with(mut a, .Focus { id: focus_id(a) }, draw, on)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    }
+}
+
+test "the keyboard reaches the palette and the save question" {
+    let a = App.new()
+    a.w = 900.0
+    a.h = 600.0
+    let w = ui.Scene.open<Msg>(64, 900.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    turn(mut w, mut a, mut sh)
+    w.input_with(mut a, .Commit { text: "b" }, draw, on)
+    w.input_with(mut a, .Key { key: .F { n: 1 } }, draw, on)
+    turn(mut w, mut a, mut sh)
+    w.input_with(mut a, .Commit { text: "upper" }, draw, on)
+    assert a.rows.len() == 1
+    w.input_with(mut a, .Key { key: .Enter }, draw, on)
+    turn(mut w, mut a, mut sh)
+    assert a.panel == .None && a.docs[0].buf.text() == "B"
+    w.input_with(mut a, .Commit { text: "c" }, draw, on)
+    a.quit()
+    w.invalidate()
+    turn(mut w, mut a, mut sh)
+    w.input_with(mut a, .Key { key: .Escape }, draw, on)
+    turn(mut w, mut a, mut sh)
+    assert a.ask == .None && !a.quitting
+    a.quit()
+    w.invalidate()
+    turn(mut w, mut a, mut sh)
+    w.input_with(mut a, .Key { key: .Enter }, draw, on)
+    assert a.fx.len() == 1 && a.fx[0] == (Fx.Save { tab: 0 })
+}
+
+/// The whole path a person takes: open, click, type, search, run a command, save, close.
+test "open, edit, find, format and save through the window" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/p.env", std.bytes.of_str("B = 1\nA=two\n"))?
+        let a = App.new()
+        a.w = 900.0
+        a.h = 600.0
+        a.open("/p.env")
+        a.prepare()
+        let w = ui.Scene.open<Msg>(64, 900.0, 600.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+
+        // Click after the 2 letters of the second line and type.
+        let x = a.gutter() + a.cw() * 5.0
+        click(mut w, mut a, x, TABS_H + a.lh() * 1.5)
+        assert a.docs[0].buf.caret == (Pos { line: 1, col: 5 })
+        w.input_with(mut a, .Commit { text: "3" }, draw, on)
+        w.input_with(mut a, .Key { key: .Space }, draw, on)
+        assert a.docs[0].buf.lines[1] == "A=two3 "
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+
+        // Ctrl+F searches.
+        w.input_with(mut a, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } }, draw, on)
+        w.input_with(mut a, .Commit { text: "two" }, draw, on)
+        assert a.hits.len() == 1
+        w.input_with(mut a, .Key { key: .Escape }, draw, on)
+        assert a.panel == .None
+
+        // Alt+Shift+F tidies the file.
+        w.input_with(mut a, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { opt: true, shift: true } }, draw, on)
+        assert a.docs[0].buf.text() == "B=1\nA=two3\n"
+
+        // Ctrl+S asks for a save.
+        w.input_with(mut a, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, draw, on)
+        assert a.fx.len() == 1 && a.fx[0] == (Fx.Save { tab: 0 })
+        assert a.write(0, "/p.env", false)
+        assert std.sys.Fs.read("/p.env")? == std.bytes.of_str("B=1\nA=two3\n")
+
+        // The plus button adds a tab, and typing still reaches the text.
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+        let (px, py) = center(w, ui.key("root").child("main").child("tabs").child("new"))
+        click(mut w, mut a, px, py)
+        assert a.docs.len() == 2
+        w.input_with(mut a, .Commit { text: "q" }, draw, on)
+        assert a.docs[1].buf.text() == "q"
+
+        // Closing it asks first. The buttons answer.
+        w.input_with(mut a, .Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } }, draw, on)
+        assert a.ask == .Unsaved(1)
+        let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+        let (nx, ny) = center(w, ui.key("root").child("ask").child("card").child("r").child("no"))
+        click(mut w, mut a, nx, ny)
+        assert a.ask == .None && a.docs.len() == 1
+    }
+}

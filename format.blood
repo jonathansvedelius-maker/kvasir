@@ -1,0 +1,213 @@
+/// Format Document, and the checks for `.env` files. Everything here is text in, text out.
+namespace kvasir
+
+/// Formats `text` as language `l`. `.Err` says in plain words why nothing was changed.
+pub fn format(l: u64, text: str) -> Result<str, str> {
+    let spec = lang(l)
+    if l == JSON && !has_json_comment(text) {
+        return match try std.json.format_pretty(text.trim()) {
+            .Ok(s) => .Ok(if text.ends_with("\n") { "$s\n" } else { s })
+            .Err(_) => .Err("This is not valid JSON, so nothing was changed")
+        }
+    }
+    if l == ENV { return .Ok(format_env(text)) }
+    if spec.braces { return .Ok(indent_braces(spec, text)) }
+    // Two spaces at the end of a Markdown line are a line break, and a patch is exact.
+    if spec.kind is .Markdown || spec.hint == "diff" { return .Err("There is no formatter for ${spec.name}") }
+    .Ok(trim_ends(text))
+}
+
+priv fn has_json_comment(text: str) -> bool {
+    let st = LineState.start(lang(JSON))
+    let spans: Vec<syntax.Span> = []
+    for line in split_lines(text) {
+        lex(lang(JSON), mut st, line, mut spans)
+        for s in spans { if s.tone is .Comment { return true } }
+    }
+    false
+}
+
+priv fn trimmed_end(line: str) -> u64 {
+    let s: [u8] = line
+    let n = s.len()
+    while n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t') { n -= 1 }
+    n
+}
+
+priv fn trim_ends(text: str) -> str {
+    let out = ""
+    let first = true
+    for line in split_lines(text) {
+        if !first { out.push("\n") }
+        first = false
+        out.push(line[..trimmed_end(line)])
+    }
+    out
+}
+
+/// `KEY = value` becomes `KEY=value`. Quoted text and comments are left as they are.
+priv fn format_env(text: str) -> str {
+    let out = ""
+    let st = LineState.start(lang(ENV))
+    let spans: Vec<syntax.Span> = []
+    let first = true
+    for line in split_lines(text) {
+        if !first { out.push("\n") }
+        first = false
+        let inside = st.mode != 0
+        lex(lang(ENV), mut st, line, mut spans)
+        if inside || st.mode != 0 {
+            out.push(line)
+            continue
+        }
+        let s: [u8] = line
+        let body = skip_space(s, 0)
+        let .Some(eq) = find_from(line, "=", 0) else {
+            out.push(line[body..].trim())
+            continue
+        }
+        if body < s.len() && s[body] == '#' {
+            out.push(line[body..].trim())
+            continue
+        }
+        out.push(line[body..eq].trim())
+        out.push("=")
+        out.push(line[eq + 1..].trim())
+    }
+    out
+}
+
+/// One open bracket: the line it is on, and whether a `case` label under it is active.
+@derive(Copy)
+priv struct Open { line: u64, label: bool = false }
+
+/// The indentation the file already uses, or four spaces.
+pub fn indent_unit(lines: Vec<str>) -> str {
+    let n: u64 = 0
+    let best: u64 = 0
+    for line in lines {
+        n += 1
+        if n > 400 { break }
+        let s: [u8] = line
+        if s.len() > 1 && s[0] == '\t' { return "\t" }
+        let k = indent_len(line)
+        if k >= 2 && k < s.len() && s[k] != '*' && (best == 0 || k < best) { best = k }
+    }
+    if best == 2 { "  " } else { "    " }
+}
+
+/// Indents lines from their brackets. Line breaks and everything after the indentation stay.
+priv fn indent_braces(l: Lang, text: str) -> str {
+    let lines = split_lines(text)
+    let unit = indent_unit(lines)
+    let st = LineState.start(l)
+    let spans: Vec<syntax.Span> = []
+    let open: Vec<Open> = []
+    let out = ""
+    let carry = false
+    for at in 0..lines.len() {
+        if at > 0 { out.push("\n") }
+        let line = lines[at].clone()
+        // A line that starts inside a string or a comment keeps its spaces: they may be content.
+        let before = st
+        lex(l, mut st, line, mut spans)
+        let inside = before != LineState.start(l) && spans.len() > 0 && spans[0].tone is .StringLit | .Comment
+        let s: [u8] = line
+        let from = indent_len(line)
+        let end = trimmed_end(line)
+        let body = if from < end { line[from..end].clone() } else { "" }
+        let closers: u64 = 0
+        if !inside {
+            let k = from
+            while k < end && (s[k] == '}' || s[k] == ')' || s[k] == ']') {
+                closers += 1
+                k += 1
+            }
+        }
+        let depth = levels(open, closers)
+        let label = !inside && (body.starts_with("case ") || body.starts_with("default:")) && open.len() > 0
+        if label { open[open.len() - 1].label = false }
+        let extra: u64 = 0
+        if closers == 0 && !label {
+            for o in open { if o.label { extra += 1 } }
+            if carry || (body.starts_with(".") && !(l.kind is .Css)) || body.starts_with("&&") || body.starts_with("||") || body.starts_with("? ") { extra += 1 }
+        } else if open.len() > closers {
+            for i in 0..open.len() - closers { if open[i].label { extra += 1 } }
+        }
+        if inside {
+            // Trailing spaces matter in a template string.
+            out.push(line)
+        } else if body.len() > 0 {
+            for _ in 0..depth + extra { out.push(unit) }
+            let keep = spans.len() > 0 && spans[spans.len() - 1].tone is .StringLit
+            out.push(if keep { line[from..].clone() } else { body.clone() })
+        }
+        if label { open[open.len() - 1].label = true }
+        for x in spans {
+            if x.tone is .StringLit | .Comment { continue }
+            for i in x.start..x.end {
+                if s[i] == '{' || s[i] == '(' || s[i] == '[' { open.push(Open { line: at }) }
+                if (s[i] == '}' || s[i] == ')' || s[i] == ']') { open.truncate(if open.len() > 0 { open.len() - 1 } else { 0 }) }
+            }
+        }
+        carry = !inside && body.ends_with("=") && !body.ends_with("==")
+    }
+    out
+}
+
+/// Brackets opened on the same line count as one level.
+priv fn levels(open: Vec<Open>, closers: u64) -> u64 {
+    let n: u64 = 0
+    let last = std.u64.MAX
+    if closers >= open.len() { return 0 }
+    for i in 0..open.len() - closers {
+        if open[i].line != last { n += 1 }
+        last = open[i].line
+    }
+    // A closing bracket lines up with the line that opened it.
+    if closers > 0 && n > 0 && open[open.len() - closers].line == last { n -= 1 }
+    n
+}
+
+@derive(Eq, Show)
+pub struct Issue { line: u64, text: str }
+
+/// Mistakes that make a `.env` file load something other than what it looks like.
+pub fn env_issues(lines: Vec<str>) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let seen: Map<str, u64> = Map.new()
+    let st = LineState.start(lang(ENV))
+    let spans: Vec<syntax.Span> = []
+    let opened: u64 = 0
+    for at in 0..lines.len() {
+        let line = lines[at].clone()
+        let inside = st.mode != 0
+        lex(lang(ENV), mut st, line, mut spans)
+        if st.mode != 0 && !inside { opened = at }
+        if inside { continue }
+        let s: [u8] = line
+        let from = skip_space(s, 0)
+        if from >= s.len() || s[from] == '#' { continue }
+        if line[from..].starts_with("export ") { from += 7 }
+        let .Some(eq) = find_from(line, "=", from) else {
+            out.push(Issue { line: at, text: "No = on this line" })
+            continue
+        }
+        let key = line[from..eq].trim()
+        let bad = key.is_empty() || key.byte(0) >= '0' && key.byte(0) <= '9'
+        for c in std.bytes.of_str(key) { if !is_word(c) && c != '.' && c != '-' { bad = true } }
+        if bad {
+            out.push(Issue { line: at, text: "Not a valid name: $key" })
+            continue
+        }
+        if key.len() != eq - from { out.push(Issue { line: at, text: "Spaces around = can end up in $key" }) }
+        if seen.lookup(key) is .Some(first) { out.push(Issue { line: at, text: "$key is already set on line ${first + 1}" }) }
+        seen.insert(key.clone(), at)
+        let v = skip_space(s, eq + 1)
+        if v < s.len() && s[v] != '"' && s[v] != '\'' && line[v..env_bare_end(s, v)].contains(" ") {
+            out.push(Issue { line: at, text: "The value of $key has spaces and no quotes" })
+        }
+    }
+    if st.mode != 0 { out.push(Issue { line: opened, text: "This quote is never closed" }) }
+    out
+}

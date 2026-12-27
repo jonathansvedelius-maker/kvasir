@@ -1,0 +1,126 @@
+/// Entry point, window and event loop.
+namespace kvasir
+
+/// Files that the system hands over while the app runs. See `native/`.
+extern service FileSys {
+    fn watch(stage: u64) -> u64 = "kvasir_watch_files"
+    fn next(mut out: [u8]) -> u64 = "kvasir_next_file"
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let a = App.new()
+    for path in std.os.args() { a.open(path) }
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, FileSys } { run_window(move a) }
+}
+
+priv fn frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App, active: bool) -> bool needs { ui.WindowHost } {
+    let vp = w.vp()
+    if vp.w != a.w || vp.h != a.h {
+        a.w = vp.w
+        a.h = vp.h
+        w.invalidate()
+    }
+    a.prepare()
+    let kind = w.step_host_with(a, mut sh, draw)
+    let now = w.wants_frame()
+    if !(kind is .Idle) || sh.has_pending_submit() || (active && !now) { let _ = sh.present(mut w, kind, now) }
+    now
+}
+
+priv fn title(a: App) -> str {
+    let mark = if a.docs[a.tab].dirty() { "• " } else { "" }
+    "$mark${a.docs[a.tab].name} - Kvasir"
+}
+
+/// The font for code: the best one the system has.
+pub fn code_face(mut sh: ui.Window) needs { ui.WindowHost } {
+    for name in if mac() { ["SF Mono", "Menlo"] } else { ["Cascadia Mono", "Consolas"] } { if sh.font(CODE, name, 0) { return } }
+}
+
+/// Where typed text goes, for accents, brackets and input methods.
+priv fn App.text_cursor(a: App) -> ui.ImeCursor {
+    if !(a.ask is .None) { return ui.ImeCursor.inactive() }
+    let p = a.docs[a.tab].buf.caret
+    let x = a.gutter() + a.docs[a.tab].buf.visual(p).to_f32() * a.cw() - a.docs[a.tab].x
+    let y = TABS_H + p.line.to_f32() * a.lh() - a.docs[a.tab].y
+    ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, a.lh()), 0, 0)
+}
+
+fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock } {
+    let _ = FileSys.watch(0)
+    // On a Mac, `tabbed` gives Command+W to the tabs and `unified_toolbar` puts the window buttons level with them.
+    let sh = ui.Window.open(a.w, a.h, "Kvasir", if a.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard { min_w_pt: 420.0, min_h_pt: 300.0, tabbed: mac(), unified_toolbar: mac() })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let _ = FileSys.watch(1)
+    code_face(mut sh)
+    let wide = sh.measure_text("0000000000", 100.0, CODE, "") / 1000.0
+    if wide > 0.2 { a.ratio = wide }
+    let w = ui.Scene.new<Msg>(a.w, a.h)
+    let empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty)
+    let active = frame(mut sh, mut w, mut a, false)
+    let last = std.sys.Clock.now()
+    let looked = last
+    let dark = a.dark
+    let shown = ""
+    let cursor = ui.ImeCursor.inactive()
+    let dropped: [u8; 4096] = [0; 4096]
+    loop {
+        loop {
+            let n = FileSys.next(mut dropped)
+            if n == 0 { break }
+            if (try std.text.from_utf8_slice(dropped[0..n])).ok() is .Some(path) { a.open(path) }
+            w.invalidate()
+        }
+        let name = title(a)
+        if name != shown {
+            let _ = sh.set_title(name)
+            shown = move name
+        }
+        if a.dark != dark {
+            dark = a.dark
+            let _ = sh.set_theme(if dark { .Dark } else { .Light })
+        }
+        let wait: u64 = if a.moving() || active { 4 } else { 50 }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
+        let open = sh.poll_inputs_with(wait, mut into, mut w, mut a, ui.OutlineText {}, draw, on)
+        if !open {
+            if w.quit || !sh.is_open() { break }
+            a.quit()
+            w.invalidate()
+        }
+        let now = std.sys.Clock.now()
+        if a.tick((now - last) / 1_000_000) { w.invalidate() }
+        last = now
+        if now - looked > 1_500_000_000 {
+            looked = now
+            a.check_disk()
+            if a.note_ms > 0 { w.invalidate() }
+        }
+        while !a.fx.is_empty() {
+            let todo = std.mem.replace(mut a.fx, Vec.new<Fx>())
+            for fx in move todo { match fx {
+                .Copy { text } => if !sh.clipboard_write(text) { a.say("The clipboard is busy. Try again", true) }
+                .Paste => if sh.clipboard_read() is .Some(text) { a.paste(text) }
+                .Quit => return 0
+                _ => a.perform(fx)
+            } }
+            w.invalidate()
+        }
+        if mac() {
+            // Without a text cursor macOS sends Option+8 as a shortcut and not as a bracket.
+            let at = a.text_cursor()
+            if at != cursor {
+                cursor = at
+                let _ = sh.set_ime_cursor(at)
+            }
+        }
+        active = frame(mut sh, mut w, mut a, active)
+        if w.focused() != focus_id(a) {
+            w.input_with(mut a, .Focus { id: focus_id(a) }, draw, on)
+            active = frame(mut sh, mut w, mut a, active)
+        }
+    }
+    0
+}

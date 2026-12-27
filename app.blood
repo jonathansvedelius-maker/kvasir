@@ -1,0 +1,959 @@
+/// The whole app as plain data. Anything that needs the system is queued in `fx`.
+namespace kvasir
+
+pub const TABS_H: f32 = 40.0
+pub const STATUS_H: f32 = 27.0
+pub const MAP_W: f32 = 84.0
+/// Height of one line in the minimap.
+pub const MAP_LINE: f32 = 3.0
+pub const PANEL_ROWS: u64 = 10
+
+/// What the loop has to do outside the app.
+@derive(Eq, Show)
+pub enum Fx {
+    OpenDialog
+    Open { path: str }
+    Save { tab: u64 }
+    SaveAs { tab: u64 }
+    Copy { text: str }
+    Paste
+    Reveal { path: str }
+    Reload { tab: u64 }
+    Quit
+}
+
+pub enum Msg {
+    Run(Cmd)
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Text { text: str }
+    Down { x: f32, y: f32, clicks: u32, shift: bool }
+    Drag { x: f32, y: f32 }
+    Release
+    Wheel { dx: f32, dy: f32, mods: ui.Mods }
+    Tab(u64)
+    Close(u64)
+    Pick(u64)
+    Answer(u8)
+    ClosePanel
+    /// Find options: 0 case, 1 word, 2 pattern, 3 replace row, 4 replace one, 5 replace all, 6 first field, 7 second field.
+    Find(u8)
+    Focused
+}
+
+/// Size and time of the file when it was last read or written.
+@derive(Copy, Eq)
+pub struct Stamp { len: u64 = 0, time: i64 = 0 }
+
+pub struct Doc {
+    /// Empty until the file has a place on disk.
+    path: str = ""
+    name: str
+    buf: Buffer
+    lang: u64 = 0
+    encoding: Encoding = .Utf8
+    eol: Eol = .Crlf
+    mixed: bool = false
+    unit: str = "    "
+    stamp: Stamp = Stamp {}
+    /// The disk copy changed while there were unsaved edits here.
+    stale: bool = false
+    /// Hash of the saved text, plus what it was saved as.
+    saved: u64 = 0
+    saved_enc: Encoding = .Utf8
+    saved_eol: Eol = .Crlf
+    edited: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Where scrolling is heading.
+    goal: f32 = 0.0
+    /// Highlight state at the start of every `STRIDE`th line.
+    marks: Vec<LineState> = []
+    /// Spans for the lines from `seen_from`, and what they were made from.
+    seen: Vec<Vec<syntax.Span>> = []
+    seen_from: u64 = 0
+    seen_rev: u64 = 0
+    seen_lang: u64 = 9999
+    issues: Vec<Issue> = []
+    issues_rev: u64 = 9999
+}
+
+priv const STRIDE: u64 = 32
+
+pub fn hash(text: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    for c in std.bytes.of_str(text) { h = (h ^ c.to_u64()).wrapping_mul(1099511628211) }
+    h
+}
+
+/// Line ending for new files.
+pub fn native_eol() -> Eol { if mac() { .Lf } else { .Crlf } }
+
+pub fn Doc.new(name: str) -> Doc {
+    Doc { name: name.clone(), buf: Buffer.from_text(""), saved: hash(""), eol: native_eol(), saved_eol: native_eol() }
+}
+
+pub fn Doc.dirty(d: Doc) -> bool { d.edited || d.saved_enc != d.encoding || d.saved_eol != d.eol }
+
+/// Takes over text read from disk.
+pub fn Doc.load(mut d: Doc, path: str, got: Decoded) {
+    d.path = path.clone()
+    d.name = file_name(path)
+    d.saved = hash(got.text)
+    d.buf = Buffer.from_text(got.text)
+    d.encoding = got.encoding
+    d.eol = got.eol
+    d.mixed = got.mixed
+    d.saved_enc = got.encoding
+    d.saved_eol = got.eol
+    d.edited = false
+    d.stale = false
+    d.lang = detect(path, d.buf.lines[0])
+    d.unit = indent_unit(d.buf.lines)
+    d.marks.clear()
+    d.seen_lang = 9999
+    d.issues_rev = 9999
+}
+
+/// Keeps `edited` and the caches in step after a change.
+pub fn Doc.touched(mut d: Doc, compare: bool) {
+    let keep = d.buf.dirty_from / STRIDE + 1
+    while d.marks.len() > keep { let _ = (try d.marks.pop()).ok() }
+    d.buf.dirty_from = 1_000_000_000
+    d.edited = if compare { hash(d.buf.text()) != d.saved } else { true }
+}
+
+/// Colours `n` lines from `from`, reusing the last result when nothing changed.
+pub fn Doc.prepare(mut d: Doc, from: u64, n: u64) {
+    let count = d.buf.lines.len()
+    let to = std.num.min<u64>(count, from + n)
+    if d.seen_lang == d.lang && d.seen_rev == d.buf.rev && d.seen_from == from && d.seen.len() == to - from { return }
+    let l = lang(d.lang)
+    if d.marks.is_empty() || d.seen_lang != d.lang {
+        d.marks.clear()
+        d.marks.push(LineState.start(l))
+    }
+    let out: Vec<syntax.Span> = []
+    let need = from / STRIDE
+    while d.marks.len() <= need {
+        let k = d.marks.len() - 1
+        let st = d.marks[k].clone()
+        for i in k * STRIDE..(k + 1) * STRIDE { lex(l, mut st, d.buf.lines[i], mut out) }
+        d.marks.push(move st)
+    }
+    let st = d.marks[need].clone()
+    for i in need * STRIDE..from { lex(l, mut st, d.buf.lines[i], mut out) }
+    d.seen.clear()
+    for i in from..to {
+        let row: Vec<syntax.Span> = []
+        lex(l, mut st, d.buf.lines[i], mut row)
+        d.seen.push(move row)
+    }
+    d.seen_from = from
+    d.seen_rev = d.buf.rev
+    d.seen_lang = d.lang
+    if d.lang == ENV && d.issues_rev != d.buf.rev {
+        d.issues = env_issues(d.buf.lines)
+        d.issues_rev = d.buf.rev
+    }
+    if d.lang != ENV { d.issues.clear() }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Panel { None, Find, Palette, Lang, Encoding, GoTo }
+
+pub struct Row { label: str, hint: str, id: u64, score: u64 = 0 }
+
+@derive(Copy, Eq, Show)
+pub enum Ask { None, Unsaved(u64), Changed(u64) }
+
+@derive(Copy, Eq)
+priv enum Grab { None, Text, Map }
+
+pub struct App {
+    docs: Vec<Doc>
+    tab: u64 = 0
+    untitled: u64 = 1
+    /// Files of closed tabs, the last one closed at the end.
+    closed: Vec<str> = []
+    fx: Vec<Fx> = []
+    panel: Panel = .None
+    /// First and second line of the panel. The second is the replacement.
+    input: Buffer
+    with: Buffer
+    second: bool = false
+    replacing: bool = false
+    rows: Vec<Row> = []
+    pick: u64 = 0
+    query: Query = Query {}
+    hits: Vec<Hit> = []
+    /// Tab and revision that `hits` belong to.
+    hits_tab: u64 = 9999
+    hits_rev: u64 = 0
+    bad_query: bool = false
+    ask: Ask = .None
+    quitting: bool = false
+    /// Close the tab once this save has worked.
+    close_after: bool = false
+    dark: bool = true
+    map: bool = true
+    mask: bool = false
+    font: f32 = 13.5
+    /// Width of one character at 1 pt.
+    ratio: f32 = 0.586
+    w: f32 = 1100.0
+    h: f32 = 720.0
+    note: str = ""
+    note_bad: bool = false
+    note_ms: u64 = 0
+    blink: u64 = 0
+    grab: Grab = .None
+}
+
+pub fn App.new() -> App {
+    let a = App { docs: [], input: Buffer.from_text(""), with: Buffer.from_text("") }
+    a.add_blank()
+    a
+}
+
+pub fn App.add_blank(mut a: App) {
+    a.docs.push(Doc.new(if a.untitled == 1 { "Untitled" } else { "Untitled ${a.untitled}" }))
+    a.untitled += 1
+    a.show(a.docs.len() - 1)
+}
+
+/// True for the empty tab the app starts with.
+pub fn App.is_blank(a: App, tab: u64) -> bool {
+    a.docs[tab].path.is_empty() && !a.docs[tab].edited && a.docs[tab].buf.lines.len() == 1 && a.docs[tab].buf.lines[0].is_empty()
+}
+
+pub fn App.show(mut a: App, tab: u64) {
+    a.tab = tab
+    a.hits_tab = 9999
+    a.blink = 0
+}
+
+pub fn App.say(mut a: App, text: str, bad: bool) {
+    a.note = text.clone()
+    a.note_bad = bad
+    a.note_ms = if bad { 9000 } else { 4000 }
+}
+
+// ---- Measures
+
+pub fn App.cw(a: App) -> f32 { a.font * a.ratio }
+pub fn App.lh(a: App) -> f32 { std.f32.round(a.font * 1.58) }
+pub fn App.edit_h(a: App) -> f32 { std.num.max<f32>(a.h - TABS_H - STATUS_H, 40.0) }
+pub fn App.map_w(a: App) -> f32 { if a.map && a.w > 620.0 { MAP_W } else { 0.0 } }
+
+pub fn App.gutter(a: App) -> f32 {
+    let n = a.docs[a.tab].buf.lines.len()
+    let digits: u64 = 3
+    while n >= 1000 {
+        n = n / 10
+        digits += 1
+    }
+    std.f32.round(digits.to_f32() * a.cw() * 0.92) + 34.0
+}
+
+pub fn App.text_w(a: App) -> f32 { std.num.max<f32>(a.w - a.gutter() - a.map_w(), 40.0) }
+pub fn App.page(a: App) -> u64 { std.num.max<u64>((a.edit_h() / a.lh()).to_u64(), 2) - 1 }
+
+/// The furthest scroll. The last line of a long file can go to the middle of the window.
+pub fn App.max_y(a: App) -> f32 {
+    let whole = a.docs[a.tab].buf.lines.len().to_f32() * a.lh()
+    if whole <= a.edit_h() { 0.0 } else { whole - a.edit_h() * 0.5 }
+}
+
+/// First line in the minimap.
+pub fn App.map_from(a: App) -> u64 {
+    let n = a.docs[a.tab].buf.lines.len().to_f32() * MAP_LINE
+    let room = a.edit_h()
+    if n <= room || a.max_y() <= 0.0 { return 0 }
+    ((n - room) * (a.docs[a.tab].y / a.max_y()) / MAP_LINE).to_u64()
+}
+
+pub fn App.map_lines(a: App) -> u64 { (a.edit_h() / MAP_LINE).to_u64() + 2 }
+
+/// Text position under a point in the editor.
+pub fn App.at(a: App, x: f32, y: f32) -> Pos {
+    let row = std.num.max<f32>((y + a.docs[a.tab].y) / a.lh(), 0.0).to_u64()
+    let n = a.docs[a.tab].buf.lines.len()
+    if row >= n { return a.docs[a.tab].buf.end() }
+    let col = std.num.max<f32>((x - a.gutter() + a.docs[a.tab].x) / a.cw(), 0.0)
+    Pos { line: row, col: byte_col(a.docs[a.tab].buf.lines[row], col) }
+}
+
+priv fn App.scroll(mut a: App, to: f32, jump: bool) {
+    let y = std.num.max<f32>(std.num.min<f32>(to, a.max_y()), 0.0)
+    a.docs[a.tab].goal = y
+    if jump { a.docs[a.tab].y = y }
+}
+
+/// Scrolls just enough to show the caret. `center` puts it in the middle when it was out of sight.
+pub fn App.reveal(mut a: App, center: bool) {
+    let p = a.docs[a.tab].buf.caret
+    let lh = a.lh()
+    let top = p.line.to_f32() * lh
+    let h = a.edit_h()
+    let y = a.docs[a.tab].goal
+    if top < y || top + lh * 1.5 > y + h {
+        if center { a.scroll(top - h * 0.4, false) } else if top < y { a.scroll(top - lh, true) } else { a.scroll(top + lh * 2.0 - h, true) }
+    }
+    let x = a.docs[a.tab].buf.visual(p).to_f32() * a.cw()
+    let room = a.text_w() - a.cw() * 3.0
+    if x < a.docs[a.tab].x { a.docs[a.tab].x = std.num.max<f32>(x - a.cw() * 4.0, 0.0) }
+    if x > a.docs[a.tab].x + room { a.docs[a.tab].x = x - room }
+    a.blink = 0
+}
+
+/// Moves time on. Returns true while something on screen is moving.
+pub fn App.tick(mut a: App, ms: u64) -> bool {
+    let before = a.caret_on()
+    a.blink += ms
+    let live = before != a.caret_on()
+    if a.note_ms > 0 {
+        a.note_ms = if a.note_ms > ms { a.note_ms - ms } else { 0 }
+        if a.note_ms == 0 {
+            a.note = ""
+            live = true
+        }
+    }
+    let gap = a.docs[a.tab].goal - a.docs[a.tab].y
+    if gap != 0.0 {
+        let step = gap * std.num.min<f32>(ms.to_f32() / 55.0, 1.0)
+        if gap.abs() < 0.6 { a.docs[a.tab].y = a.docs[a.tab].goal } else { a.docs[a.tab].y += step }
+        live = true
+    }
+    live
+}
+
+pub fn App.caret_on(a: App) -> bool { a.blink % 1060 < 560 }
+
+pub fn App.moving(a: App) -> bool { a.docs[a.tab].goal != a.docs[a.tab].y }
+
+/// Brings every cache up to date. Runs before each frame, so drawing only reads.
+pub fn App.prepare(mut a: App) {
+    if a.docs[a.tab].y > a.max_y() { a.scroll(a.docs[a.tab].goal, true) }
+    let from = a.map_from()
+    let first = (a.docs[a.tab].y / a.lh()).to_u64()
+    if first < from { from = first }
+    let need = first + a.page() + 3 - from
+    a.docs[a.tab].prepare(from, std.num.max<u64>(a.map_lines(), need))
+    if a.panel is .Find || !a.query.text.is_empty() {
+        if a.hits_tab != a.tab || a.hits_rev != a.docs[a.tab].buf.rev {
+            a.hits_tab = a.tab
+            a.hits_rev = a.docs[a.tab].buf.rev
+            match find_all(a.docs[a.tab].buf.lines, a.query) {
+                .Ok(h) => {
+                    a.hits = move h
+                    a.bad_query = false
+                }
+                .Err(_) => {
+                    a.hits.clear()
+                    a.bad_query = true
+                }
+            }
+        }
+    }
+}
+
+// ---- Panels
+
+pub fn App.open_panel(mut a: App, p: Panel) {
+    a.panel = p
+    a.second = false
+    a.pick = 0
+    if p is .Find {
+        let (from, to) = a.docs[a.tab].buf.sel()
+        if from != to && from.line == to.line { a.input = Buffer.from_text(a.docs[a.tab].buf.slice(from, to)) } else { a.input = Buffer.from_text(a.query.text) }
+        a.input.caret = a.input.end()
+        a.search(false)
+        return
+    }
+    a.input = Buffer.from_text("")
+    a.list()
+    if p is .Lang { for i in 0..a.rows.len() { if a.rows[i].id == a.docs[a.tab].lang { a.pick = i } } }
+}
+
+pub const ENCODINGS: [Encoding; 5] = [.Utf8, .Utf8Bom, .Utf16Le, .Utf16Be, .Win1252]
+
+/// Rebuilds the rows of a list panel from what is typed.
+priv fn App.list(mut a: App) {
+    let typed = a.input.lines[0].clone()
+    let rows: Vec<Row> = []
+    match a.panel {
+        .Palette => for i in 0..COMMANDS.len {
+            let (name, keys) = COMMANDS[i].shown(mac())
+            if fuzzy(name, typed) is .Some(score) { rows.push(Row { label: move name, hint: move keys, id: i, score }) }
+        }
+        .Lang => for i in 0..LANGS {
+            let l = lang(i)
+            if fuzzy(l.name, typed) is .Some(score) { rows.push(Row { label: l.name.clone(), hint: if i == a.docs[a.tab].lang { "Current" } else { "" }, id: i, score }) }
+        }
+        .Encoding => for i in 0..ENCODINGS.len {
+            let name = ENCODINGS[i].label()
+            if fuzzy(name, typed) is .Some(score) { rows.push(Row { label: move name, hint: if ENCODINGS[i] == a.docs[a.tab].encoding { "Current" } else { "" }, id: i, score }) }
+        }
+        _ => ()
+    }
+    // Best match first. Equal matches keep their order.
+    for i in 1..rows.len() {
+        let k = i
+        while k > 0 && rows[k - 1].score < rows[k].score {
+            rows.swap(k - 1, k)
+            k -= 1
+        }
+    }
+    a.rows = move rows
+}
+
+/// First row on screen in a list panel.
+pub fn App.rows_from(a: App) -> u64 { if a.pick >= PANEL_ROWS { a.pick + 1 - PANEL_ROWS } else { 0 } }
+
+priv fn App.search(mut a: App, jump: bool) {
+    a.query.text = a.input.lines[0].clone()
+    a.hits_tab = 9999
+    a.prepare()
+    if jump { a.find_from(a.docs[a.tab].buf.sel().0, true) }
+}
+
+/// Goes to the first hit at or after `p`, or the last one before it.
+priv fn App.find_from(mut a: App, p: Pos, ahead: bool) {
+    let n = a.hits.len()
+    if n == 0 { return }
+    let ix: u64 = if ahead { 0 } else { n - 1 }
+    if ahead {
+        for i in 0..n { if !(Pos { line: a.hits[i].line, col: a.hits[i].lo }).before(p) { ix = i; break } }
+    } else {
+        for i in 0..n { if (Pos { line: a.hits[i].line, col: a.hits[i].lo }).before(p) { ix = i } }
+    }
+    let h = a.hits[ix]
+    a.docs[a.tab].buf.go(Pos { line: h.line, col: h.hi }, false)
+    a.docs[a.tab].buf.anchor = Pos { line: h.line, col: h.lo }
+    a.reveal(true)
+}
+
+/// Number of the hit that is selected, counted from 1.
+pub fn App.hit_no(a: App) -> u64 {
+    let (from, to) = a.docs[a.tab].buf.sel()
+    for i in 0..a.hits.len() {
+        let h = a.hits[i]
+        if h.line == from.line && h.lo == from.col && h.line == to.line && h.hi == to.col { return i + 1 }
+    }
+    0
+}
+
+priv fn App.replace_one(mut a: App) {
+    a.prepare()
+    let n = a.hit_no()
+    if n > 0 {
+        let h = a.hits[n - 1]
+        let text = replacement(a.query, a.docs[a.tab].buf.lines[h.line], h, a.with.lines[0])
+        a.docs[a.tab].buf.step()
+        a.docs[a.tab].buf.insert(text)
+        a.docs[a.tab].buf.step()
+        a.docs[a.tab].touched(false)
+        a.prepare()
+    }
+    a.find_from(a.docs[a.tab].buf.caret, true)
+}
+
+priv fn App.replace_all(mut a: App) {
+    a.prepare()
+    let n = a.hits.len()
+    if n == 0 { return }
+    a.docs[a.tab].buf.replace_hits(a.query, a.hits, a.with.lines[0])
+    a.docs[a.tab].touched(false)
+    a.say(if n == 1 { "Replaced 1 match" } else { "Replaced $n matches" }, false)
+}
+
+priv fn App.accept(mut a: App) {
+    if a.panel is .GoTo {
+        let parts = a.input.lines[0].split(":")
+        let line = (try std.num.parse_u64(parts[0].trim())).ok()
+        a.panel = .None
+        if line is .Some(n) {
+            let col: u64 = if parts.len() > 1 { (try std.num.parse_u64(parts[1].trim())).ok().unwrap_or(1) } else { 1 }
+            let row = if n > 0 { std.num.min<u64>(n, a.docs[a.tab].buf.lines.len()) - 1 } else { 0 }
+            a.docs[a.tab].buf.go(Pos { line: row, col: if col > 0 { col - 1 } else { 0 } }, false)
+            a.reveal(true)
+        } else { a.say("Type a line number, for example 120 or 120:8", true) }
+        return
+    }
+    if a.pick >= a.rows.len() { return }
+    let id = a.rows[a.pick].id
+    let was = a.panel
+    a.panel = .None
+    match was {
+        .Palette => a.run(COMMANDS[id])
+        .Lang => {
+            a.docs[a.tab].lang = id
+        }
+        .Encoding => {
+            a.docs[a.tab].encoding = ENCODINGS[id]
+            a.say("The file is saved as ${ENCODINGS[id].label()} next time", false)
+        }
+        _ => ()
+    }
+}
+
+// ---- Closing
+
+/// Asks to close a tab. Unsaved edits bring up a question first.
+pub fn App.close(mut a: App, tab: u64) {
+    if a.docs[tab].dirty() {
+        a.show(tab)
+        a.ask = .Unsaved(tab)
+        a.panel = .None
+        return
+    }
+    a.drop(tab)
+}
+
+pub fn App.drop(mut a: App, tab: u64) {
+    if !a.docs[tab].path.is_empty() { a.closed.push(a.docs[tab].path.clone()) }
+    let _ = (try a.docs.remove(tab)).ok()
+    if a.docs.is_empty() {
+        if a.quitting {
+            a.fx.push(.Quit)
+        }
+        a.untitled = 1
+        a.add_blank()
+        return
+    }
+    a.show(if a.tab > tab { a.tab - 1 } else { std.num.min<u64>(a.tab, a.docs.len() - 1) })
+    if a.quitting { a.quit() }
+}
+
+/// Quits when nothing is unsaved, otherwise asks about one tab at a time.
+pub fn App.quit(mut a: App) {
+    a.quitting = true
+    for i in 0..a.docs.len() {
+        if a.docs[i].dirty() {
+            a.close(i)
+            return
+        }
+    }
+    a.fx.push(.Quit)
+}
+
+/// Called when a save has worked or not.
+pub fn App.saved(mut a: App, tab: u64, ok: bool) {
+    let close = a.close_after
+    a.close_after = false
+    if !ok { a.quitting = false } else if close { a.drop(tab) }
+}
+
+/// 0 is save or overwrite, 1 is discard or reload, 2 is cancel.
+priv fn App.answer(mut a: App, n: u8) {
+    let was = a.ask
+    a.ask = .None
+    match was {
+        .Unsaved(tab) => if n == 0 {
+            a.close_after = true
+            a.fx.push(.Save { tab })
+        } else if n == 1 { a.drop(tab) } else { a.quitting = false }
+        .Changed(tab) => if n == 0 {
+            a.docs[tab].stale = false
+            a.docs[tab].stamp = Stamp {}
+            a.fx.push(.Save { tab })
+        } else if n == 1 {
+            a.fx.push(.Reload { tab })
+            a.close_after = false
+            a.quitting = false
+        } else {
+            a.close_after = false
+            a.quitting = false
+        }
+        .None => ()
+    }
+}
+
+// ---- Commands
+
+pub fn App.run(mut a: App, c: Cmd) {
+    let t = a.tab
+    let rev = a.docs[t].buf.rev
+    let compare = false
+    let follow = true
+    match c {
+        .New => a.add_blank()
+        .Open => a.fx.push(.OpenDialog)
+        .Save => a.fx.push(.Save { tab: t })
+        .SaveAs => a.fx.push(.SaveAs { tab: t })
+        .SaveAll => for i in 0..a.docs.len() { if a.docs[i].dirty() { a.fx.push(.Save { tab: i }) } }
+        .CloseTab => a.close(t)
+        .NextTab => a.show((t + 1) % a.docs.len())
+        .PrevTab => a.show((t + a.docs.len() - 1) % a.docs.len())
+        .Undo => {
+            compare = true
+            if !a.docs[t].buf.undo_step() { a.say("Nothing to undo", false) }
+        }
+        .Redo => {
+            compare = true
+            if !a.docs[t].buf.redo_step() { a.say("Nothing to redo", false) }
+        }
+        .Copy => a.take(false)
+        .Cut => a.take(true)
+        .Paste => a.fx.push(.Paste)
+        .SelectAll => {
+            a.docs[t].buf.anchor = Pos {}
+            a.docs[t].buf.caret = a.docs[t].buf.end()
+            follow = false
+        }
+        .Find => {
+            a.replacing = false
+            a.open_panel(.Find)
+            return
+        }
+        .Replace => {
+            a.replacing = true
+            a.open_panel(.Find)
+            return
+        }
+        .FindNext => {
+            a.prepare()
+            a.find_from(a.docs[t].buf.sel().1, true)
+            follow = false
+        }
+        .FindPrev => {
+            a.prepare()
+            a.find_from(a.docs[t].buf.sel().0, false)
+            follow = false
+        }
+        .GoTo => a.open_panel(.GoTo)
+        .Palette => a.open_panel(.Palette)
+        .PickLang => a.open_panel(.Lang)
+        .PickEncoding => a.open_panel(.Encoding)
+        .Format => a.format_doc()
+        .Comment => {
+            let mark = lang(a.docs[t].lang).comment
+            if mark.is_empty() { a.say("${lang(a.docs[t].lang).name} has no line comments", false) } else { a.docs[t].buf.toggle_comment(mark) }
+        }
+        .Duplicate => a.docs[t].buf.duplicate()
+        .DeleteLine => a.docs[t].buf.delete_lines()
+        .MoveUp => a.docs[t].buf.move_lines(false)
+        .MoveDown => a.docs[t].buf.move_lines(true)
+        .SortLines => a.docs[t].buf.sort_lines()
+        .Upper => a.docs[t].buf.change_case(true)
+        .Lower => a.docs[t].buf.change_case(false)
+        .TrimEnds => {
+            let out: Vec<str> = []
+            for line in a.docs[t].buf.lines { out.push(line.trim_end().clone()) }
+            let at = a.docs[t].buf.caret
+            a.docs[t].buf.replace_lines(0, a.docs[t].buf.lines.len() - 1, join_lines(out), false)
+            a.docs[t].buf.go(at, false)
+        }
+        .ToggleEol => a.docs[t].eol = if a.docs[t].eol is .Lf { .Crlf } else { .Lf }
+        .NextIssue => a.next_issue()
+        .ToggleMask => {
+            a.mask = !a.mask
+            a.say(if a.mask { "Values in .env files are hidden" } else { "Values in .env files are shown" }, false)
+        }
+        .ZoomIn => a.zoom(1.0)
+        .ZoomOut => a.zoom(-1.0)
+        .ZoomReset => a.zoom(13.5 - a.font)
+        .ToggleTheme => a.dark = !a.dark
+        .ToggleMinimap => a.map = !a.map
+        .CopyPath => if a.docs[t].path.is_empty() { a.say("Save the file first", false) } else { a.fx.push(.Copy { text: a.docs[t].path.clone() }) }
+        .Reveal => if a.docs[t].path.is_empty() { a.say("Save the file first", false) } else { a.fx.push(.Reveal { path: a.docs[t].path.clone() }) }
+        .Quit => a.quit()
+        .Reopen => if (try a.closed.pop()).ok() is .Some(path) { a.fx.push(.Open { path }) } else { a.say("No closed file to open again", false) }
+        .GoTab(n) => a.show(if n >= 8 { a.docs.len() - 1 } else { std.num.min<u64>(n, a.docs.len() - 1) })
+        .FindWord => {
+            a.find_word()
+            follow = false
+        }
+        .GoBracket => {
+            if !a.docs[t].buf.go_bracket() { a.say("Put the caret next to a bracket first", false) }
+            a.reveal(true)
+        }
+        .JoinLines => a.docs[t].buf.join()
+        .LineBelow => a.docs[t].buf.open_line(false, a.docs[t].unit.clone())
+        .LineAbove => a.docs[t].buf.open_line(true, a.docs[t].unit.clone())
+    }
+    if t < a.docs.len() && a.tab == t && a.docs[t].buf.rev != rev {
+        a.docs[t].touched(compare)
+        if follow { a.reveal(compare) }
+    }
+}
+
+/// Searches for the selection or the word at the caret, without opening the find bar.
+priv fn App.find_word(mut a: App) {
+    let (from, to) = if a.docs[a.tab].buf.has_sel() { a.docs[a.tab].buf.sel() } else { a.docs[a.tab].buf.word_at(a.docs[a.tab].buf.caret) }
+    if from == to || from.line != to.line {
+        a.say("Put the caret in a word first", false)
+        return
+    }
+    a.query = Query { text: a.docs[a.tab].buf.slice(from, to), case: a.query.case }
+    a.hits_tab = 9999
+    a.prepare()
+    a.find_from(to, true)
+}
+
+priv fn App.zoom(mut a: App, by: f32) {
+    let line = a.docs[a.tab].y / a.lh()
+    a.font = std.num.max<f32>(std.num.min<f32>(a.font + by, 40.0), 8.0)
+    a.scroll(line * a.lh(), true)
+}
+
+/// Copies the selection, or the whole line when nothing is selected.
+priv fn App.take(mut a: App, cut: bool) {
+    let b = a.docs[a.tab].buf.caret
+    if a.docs[a.tab].buf.has_sel() {
+        let (from, to) = a.docs[a.tab].buf.sel()
+        a.fx.push(.Copy { text: a.docs[a.tab].buf.slice(from, to) })
+        if cut {
+            a.docs[a.tab].buf.step()
+            a.docs[a.tab].buf.insert("")
+            a.docs[a.tab].buf.step()
+        }
+        return
+    }
+    a.fx.push(.Copy { text: "${a.docs[a.tab].buf.lines[b.line]}\n" })
+    if cut { a.docs[a.tab].buf.delete_lines() }
+}
+
+/// Text from the clipboard. Line breaks become plain `\n` inside the app.
+pub fn App.paste(mut a: App, raw: str) {
+    let text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    if !(a.panel is .None) {
+        a.panel_text(split_lines(text)[0])
+        return
+    }
+    a.docs[a.tab].buf.step()
+    a.docs[a.tab].buf.insert(text)
+    a.docs[a.tab].buf.step()
+    a.docs[a.tab].touched(false)
+    a.reveal(false)
+}
+
+priv fn App.format_doc(mut a: App) {
+    let t = a.tab
+    let text = a.docs[t].buf.text()
+    match format(a.docs[t].lang, text) {
+        .Err(why) => a.say(why, true)
+        .Ok(out) => {
+            if out == text {
+                a.say("Already formatted", false)
+                return
+            }
+            let at = a.docs[t].buf.caret
+            // Keep the caret on the same character of its line.
+            let in_line = if at.col > indent_len(a.docs[t].buf.lines[at.line]) { at.col - indent_len(a.docs[t].buf.lines[at.line]) } else { 0 }
+            a.docs[t].buf.replace_lines(0, a.docs[t].buf.lines.len() - 1, out, false)
+            let line = std.num.min<u64>(at.line, a.docs[t].buf.lines.len() - 1)
+            a.docs[t].buf.go(Pos { line, col: indent_len(a.docs[t].buf.lines[line]) + in_line }, false)
+            a.say("Formatted as ${lang(a.docs[t].lang).name}", false)
+        }
+    }
+}
+
+priv fn App.next_issue(mut a: App) {
+    a.prepare()
+    let n = a.docs[a.tab].issues.len()
+    if n == 0 {
+        a.say("No problems found", false)
+        return
+    }
+    let line = a.docs[a.tab].issues[0].line
+    for i in 0..n { if a.docs[a.tab].issues[i].line > a.docs[a.tab].buf.caret.line { line = a.docs[a.tab].issues[i].line; break } }
+    a.docs[a.tab].buf.go(Pos { line, col: 0 }, false)
+    a.reveal(true)
+}
+
+// ---- Input
+
+priv fn App.panel_text(mut a: App, text: str) {
+    if a.second && a.replacing {
+        a.with.type_text(text)
+        return
+    }
+    a.input.type_text(text)
+    a.typed()
+}
+
+/// The first line of the panel changed.
+priv fn App.typed(mut a: App) {
+    a.blink = 0
+    if a.panel is .Find { a.search(true) } else {
+        a.pick = 0
+        a.list()
+    }
+}
+
+priv fn App.panel_key(mut a: App, key: ui.KeyIn, m: ui.Mods) {
+    a.blink = 0
+    match key {
+        .Escape => {
+            a.panel = .None
+            a.query.text = ""
+            a.hits.clear()
+        }
+        .Enter => if !(a.panel is .Find) { a.accept() } else if a.second && a.replacing {
+            if m.cmd || m.ctrl { a.replace_all() } else { a.replace_one() }
+        } else { a.run(if m.shift { .FindPrev } else { .FindNext }) }
+        .Tab => if a.panel is .Find && a.replacing { a.second = !a.second }
+        .Up => if a.panel is .Find { a.run(.FindPrev) } else if a.pick > 0 { a.pick -= 1 }
+        .Down => if a.panel is .Find { a.run(.FindNext) } else if a.pick + 1 < a.rows.len() { a.pick += 1 }
+        .PageUp => a.pick = if a.pick > PANEL_ROWS { a.pick - PANEL_ROWS } else { 0 }
+        .PageDown => if a.rows.len() > 0 { a.pick = std.num.min<u64>(a.pick + PANEL_ROWS, a.rows.len() - 1) }
+        .Space => if !m.cmd && !m.ctrl { a.panel_text(" ") }
+        _ => {
+            if keymap(key, m) is .Some(c) {
+                match c {
+                    .SelectAll => {
+                        let b = if a.second { a.with.end() } else { a.input.end() }
+                        if a.second { a.with.anchor = Pos {}; a.with.caret = b } else { a.input.anchor = Pos {}; a.input.caret = b }
+                    }
+                    .Paste => a.fx.push(.Paste)
+                    .Copy => {
+                        let (from, to) = if a.second { a.with.sel() } else { a.input.sel() }
+                        a.fx.push(.Copy { text: if a.second { a.with.slice(from, to) } else { a.input.slice(from, to) } })
+                    }
+                    .Undo => if a.second { let _ = a.with.undo_step() } else { let _ = a.input.undo_step(); a.typed() }
+                    .Cut | .Comment | .Duplicate | .DeleteLine | .Upper | .Lower | .Format | .JoinLines | .GoBracket | .FindWord => ()
+                    _ => a.run(c)
+                }
+                return
+            }
+            if a.second && a.replacing { let _ = a.with.key(key, m, 1) } else {
+                let rev = a.input.rev
+                let _ = a.input.key(key, m, 1)
+                if a.input.rev != rev { a.typed() }
+            }
+        }
+    }
+}
+
+priv fn App.edit_key(mut a: App, key: ui.KeyIn, m: ui.Mods) {
+    let t = a.tab
+    let rev = a.docs[t].buf.rev
+    let unit = a.docs[t].unit.clone()
+    let ctrl = m.cmd || m.ctrl
+    match key {
+        .Enter => a.docs[t].buf.newline(unit)
+        .Tab => if m.shift { a.docs[t].buf.dedent(unit) } else { a.docs[t].buf.indent(unit) }
+        .Space => a.docs[t].buf.type_text(" ")
+        .Escape => {
+            let at = a.docs[t].buf.caret
+            a.docs[t].buf.go(at, false)
+            a.query.text = ""
+            a.hits.clear()
+        }
+        .Up => if ctrl { a.scroll(a.docs[t].goal - a.lh() * 3.0, false); return } else { let _ = a.docs[t].buf.key(key, m, a.page()) }
+        .Down => if ctrl { a.scroll(a.docs[t].goal + a.lh() * 3.0, false); return } else { let _ = a.docs[t].buf.key(key, m, a.page()) }
+        _ => if !a.docs[t].buf.key(key, m, a.page()) { return }
+    }
+    if a.docs[t].buf.rev != rev { a.docs[t].touched(false) }
+    a.reveal(false)
+}
+
+/// Languages where brackets and quotes should not close themselves.
+priv fn is_prose(l: u64) -> bool { lang(l).kind is .Plain || lang(l).kind is .Markdown }
+
+pub fn App.update(mut a: App, move msg: Msg) {
+    // A question on screen takes every key.
+    if !(a.ask is .None) {
+        match msg {
+            .Answer(n) => a.answer(n)
+            .Key { key, .. } => match key {
+                .Enter => a.answer(0)
+                .Escape => a.answer(2)
+                _ => ()
+            }
+            .Text { text } => if text.lower() == "d" { a.answer(1) }
+            _ => ()
+        }
+        return
+    }
+    match msg {
+        .Run(c) => a.run(c)
+        .Key { key, mods } => {
+            let (k, m) = if mac() { nav_mac(key, mods) } else { (key, mods) }
+            if !(a.panel is .None) { a.panel_key(k, m) } else if keymap(k, m) is .Some(c) { a.run(c) } else { a.edit_key(k, m) }
+        }
+        .Text { text } => {
+            if !(a.panel is .None) {
+                a.panel_text(text)
+                return
+            }
+            let t = a.tab
+            if is_prose(a.docs[t].lang) { a.docs[t].buf.type_text(text) } else { a.docs[t].buf.type_pairs(text, a.docs[t].unit.clone()) }
+            a.docs[t].touched(false)
+            a.reveal(false)
+        }
+        .Down { x, y, clicks, shift } => a.press(x, y, clicks, shift)
+        .Drag { x, y } => match a.grab {
+            .Text => {
+                let p = a.at(x, y)
+                let b = a.docs[a.tab].buf.anchor
+                a.docs[a.tab].buf.go(p, true)
+                a.docs[a.tab].buf.anchor = b
+                a.reveal(false)
+            }
+            .Map => a.map_jump(y)
+            .None => ()
+        }
+        .Release => a.grab = .None
+        .Wheel { dx, dy, mods } => {
+            if mods.cmd || mods.ctrl {
+                a.zoom(if dy < 0.0 { 1.0 } else { -1.0 })
+            } else if mods.shift || dx != 0.0 {
+                a.docs[a.tab].x = std.num.max<f32>(a.docs[a.tab].x + dx + (if mods.shift { dy } else { 0.0 }), 0.0)
+            } else { a.scroll(a.docs[a.tab].goal + dy, false) }
+        }
+        .Tab(i) => if i < a.docs.len() { a.show(i) }
+        .Close(i) => if i < a.docs.len() { a.close(i) }
+        .Pick(i) => {
+            a.pick = i
+            a.accept()
+        }
+        .ClosePanel => a.panel = .None
+        .Find(n) => {
+            if n == 0 { a.query.case = !a.query.case }
+            if n == 1 { a.query.word = !a.query.word }
+            if n == 2 { a.query.regex = !a.query.regex }
+            if n < 3 { a.search(true) }
+            if n == 3 { a.replacing = !a.replacing }
+            if n == 4 { a.replace_one() }
+            if n == 5 { a.replace_all() }
+            if n == 6 || n == 7 { a.second = n == 7 }
+            if !a.replacing { a.second = false }
+        }
+        .Answer(_) => ()
+        .Focused => ()
+    }
+}
+
+priv fn App.map_jump(mut a: App, y: f32) {
+    let line = a.map_from().to_f32() + y / MAP_LINE
+    a.scroll(line * a.lh() - a.edit_h() * 0.5, true)
+}
+
+priv fn App.press(mut a: App, x: f32, y: f32, clicks: u32, shift: bool) {
+    a.blink = 0
+    if a.map_w() > 0.0 && x >= a.w - a.map_w() {
+        a.grab = .Map
+        a.map_jump(y)
+        return
+    }
+    a.grab = .Text
+    let p = a.at(x, y)
+    if x < a.gutter() - 8.0 || clicks == 3 {
+        // The number column selects whole lines.
+        let last = p.line + 1 >= a.docs[a.tab].buf.lines.len()
+        a.docs[a.tab].buf.go(if last { a.docs[a.tab].buf.end() } else { Pos { line: p.line + 1, col: 0 } }, false)
+        a.docs[a.tab].buf.anchor = Pos { line: p.line, col: 0 }
+        a.grab = .None
+        return
+    }
+    if clicks == 2 {
+        let (from, to) = a.docs[a.tab].buf.word_at(p)
+        a.docs[a.tab].buf.go(to, false)
+        a.docs[a.tab].buf.anchor = from
+        a.grab = .None
+        return
+    }
+    a.docs[a.tab].buf.go(p, shift)
+}

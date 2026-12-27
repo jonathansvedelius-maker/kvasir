@@ -1,0 +1,648 @@
+/// Languages: which one a file is, and how each of its lines is coloured.
+namespace kvasir
+
+@derive(Copy, Eq)
+pub enum Kind { Plain, Syntax, Table, Env, Ini, Markdown, Html, Css }
+
+pub struct Lang {
+    name: str
+    kind: Kind
+    /// Language name for the `syntax` package, or the language that a `Table` entry stands for.
+    hint: str = ""
+    /// Line comment. Empty when the language has none.
+    comment: str = ""
+    /// Extensions and exact file names, separated by spaces.
+    files: str = ""
+    /// Lines can be indented from their brackets.
+    braces: bool = false
+    words: str = ""
+}
+
+pub const PLAIN: u64 = 0
+pub const ENV: u64 = 1
+pub const JSON: u64 = 2
+pub const LANGS: u64 = 35
+
+pub fn lang(ix: u64) -> Lang {
+    match ix {
+        1 => Lang { name: ".env", kind: .Env, comment: "#", files: "env envrc flaskenv" }
+        2 => Lang { name: "JSON", kind: .Table, hint: "json", comment: "//", words: "true false null", files: "json jsonc json5 webmanifest map .prettierrc .babelrc .eslintrc", braces: true }
+        3 => Lang { name: "YAML", kind: .Syntax, hint: "yaml", comment: "#", files: "yml yaml" }
+        4 => Lang { name: "TOML", kind: .Syntax, hint: "toml", comment: "#", files: "toml cargo.lock" }
+        5 => Lang { name: "INI", kind: .Ini, comment: ";", files: "ini cfg conf properties reg inf .editorconfig .gitconfig .npmrc .gitattributes" }
+        6 => Lang { name: "Markdown", kind: .Markdown, files: "md markdown mdx" }
+        7 => Lang { name: "HTML", kind: .Html, files: "html htm vue svelte astro cshtml" }
+        8 => Lang { name: "XML", kind: .Html, hint: "xml", files: "xml svg xaml csproj props targets config plist xsd xsl resx" }
+        9 => Lang { name: "CSS", kind: .Css, files: "css", braces: true }
+        10 => Lang { name: "SCSS", kind: .Css, hint: "scss", comment: "//", files: "scss sass less", braces: true }
+        11 => Lang { name: "JavaScript", kind: .Syntax, hint: "js", comment: "//", files: "js mjs cjs", braces: true }
+        12 => Lang { name: "JSX", kind: .Syntax, hint: "jsx", comment: "//", files: "jsx" }
+        13 => Lang { name: "TypeScript", kind: .Syntax, hint: "ts", comment: "//", files: "ts mts cts", braces: true }
+        14 => Lang { name: "TSX", kind: .Syntax, hint: "tsx", comment: "//", files: "tsx" }
+        15 => Lang { name: "Python", kind: .Syntax, hint: "python", comment: "#", files: "py pyw pyi" }
+        16 => Lang { name: "Rust", kind: .Syntax, hint: "rust", comment: "//", files: "rs", braces: true }
+        17 => Lang { name: "Blood", kind: .Syntax, hint: "blood", comment: "//", files: "blood", braces: true }
+        18 => Lang { name: "C", kind: .Syntax, hint: "c", comment: "//", files: "c h", braces: true }
+        19 => Lang { name: "C++", kind: .Syntax, hint: "cpp", comment: "//", files: "cpp cc cxx hpp hxx ino", braces: true }
+        20 => Lang { name: "Swift", kind: .Syntax, hint: "swift", comment: "//", files: "swift", braces: true }
+        21 => Lang { name: "Kotlin", kind: .Syntax, hint: "kotlin", comment: "//", files: "kt kts", braces: true }
+        22 => Lang { name: "Shell", kind: .Syntax, hint: "sh", comment: "#", files: "sh bash zsh .bashrc .zshrc .profile .bash_profile" }
+        23 => Lang { name: "SQL", kind: .Syntax, hint: "sql", comment: "--", files: "sql" }
+        24 => Lang { name: "Diff", kind: .Syntax, hint: "diff", files: "diff patch" }
+        25 => Lang { name: "C#", kind: .Table, hint: "cs", comment: "//", files: "cs csx", braces: true, words: "abstract as async await base break case catch checked class const continue default delegate do else enum event explicit extern false finally fixed for foreach get goto if implicit in init interface internal is lock namespace new null operator out override params partial private protected public readonly record ref required return sealed set sizeof stackalloc static struct switch this throw true try typeof unchecked unsafe using var virtual void volatile when where while with yield bool byte char decimal double dynamic float int long object sbyte short string uint ulong ushort" }
+        26 => Lang { name: "Java", kind: .Table, hint: "java", comment: "//", files: "java gradle groovy", braces: true, words: "abstract assert break case catch class const continue default do else enum extends false final finally for goto if implements import instanceof interface native new null package permits private protected public record return sealed static strictfp super switch synchronized this throw throws transient true try var void volatile while yield boolean byte char double float int long short" }
+        27 => Lang { name: "Go", kind: .Table, hint: "go", comment: "//", files: "go go.mod", braces: true, words: "break case chan const continue default defer else fallthrough false for func go goto if import interface iota map nil package range return select struct switch true type var any bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr module require replace" }
+        28 => Lang { name: "PHP", kind: .Table, hint: "php", comment: "//", files: "php phtml", words: "abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enum extends false final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new null or print private protected public readonly require require_once return static switch throw trait true try unset use var while xor yield bool float int iterable mixed object string void self parent" }
+        29 => Lang { name: "Ruby", kind: .Table, hint: "rb", comment: "#", files: "rb rake gemspec gemfile rakefile", words: "alias and begin break case class def else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield do require require_relative attr_reader attr_writer attr_accessor private protected public" }
+        30 => Lang { name: "PowerShell", kind: .Table, hint: "ps1", comment: "#", files: "ps1 psm1 psd1", words: "begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for foreach from function if in param process return switch throw trap try until using while -eq -ne -gt -ge -lt -le -like -notlike -match -notmatch -contains -notcontains -in -notin -replace -split -join -and -or -not -is -isnot -as" }
+        31 => Lang { name: "Batch", kind: .Table, hint: "bat", comment: "REM ", files: "bat cmd", words: "assoc call cd chcp cls copy defined del do echo else endlocal equ errorlevel exist exit for geq goto gtr if in leq lss md mkdir move neq not off on path pause popd prompt pushd rd rem ren rmdir set setlocal shift start title type" }
+        32 => Lang { name: "Dockerfile", kind: .Table, hint: "docker", comment: "#", files: "dockerfile containerfile", words: "from as run cmd label expose env add copy entrypoint volume user workdir arg onbuild stopsignal healthcheck shell maintainer" }
+        33 => Lang { name: "Lua", kind: .Table, hint: "lua", comment: "--", files: "lua", words: "and break do else elseif end false for function goto if in local nil not or repeat return then true until while" }
+        34 => Lang { name: "Makefile", kind: .Table, hint: "make", comment: "#", files: "makefile mk gnumakefile", words: "include define endef ifdef ifndef ifeq ifneq else endif export override" }
+        _ => Lang { name: "Plain text", kind: .Plain, files: "txt log text" }
+    }
+}
+
+priv fn has_word(words: str, w: str) -> bool {
+    if w.is_empty() { return false }
+    for x in words.split(" ") { if x == w { return true } }
+    false
+}
+
+pub fn file_name(path: str) -> str {
+    let s: [u8] = path
+    let i = s.len()
+    while i > 0 && s[i - 1] != '/' && s[i - 1] != '\\' { i -= 1 }
+    path[i..].clone()
+}
+
+/// `.env`, `.env.local`, `.env.production`, `prod.env` and the like. Expects lower case.
+pub fn is_env_name(name: str) -> bool {
+    name == ".env" || name == "env" || name.starts_with(".env.") || name.starts_with("env.") || name.ends_with(".env")
+        || name == ".envrc" || name == ".flaskenv" || name == ".dev.vars" || name.starts_with(".dev.vars.")
+}
+
+pub fn detect(path: str, first: str) -> u64 {
+    let name = file_name(path).lower()
+    if is_env_name(name) { return ENV }
+    let s: [u8] = name
+    let dot = s.len()
+    while dot > 0 && s[dot - 1] != '.' { dot -= 1 }
+    let ext = if dot > 0 { name[dot..].clone() } else { "" }
+    for i in 0..LANGS { if has_word(lang(i).files, name) { return i } }
+    for i in 0..LANGS { if has_word(lang(i).files, ext) { return i } }
+    if name.starts_with("dockerfile") { return 32 }
+    if first.starts_with("#!") {
+        if first.contains("python") { return 15 }
+        if first.contains("node") || first.contains("bun") { return 11 }
+        if first.contains("sh") { return 22 }
+    }
+    if first.starts_with("<?xml") { return 8 }
+    if first.lower().starts_with("<!doctype html") { return 7 }
+    PLAIN
+}
+
+/// What a line inherits from the line above.
+@derive(Eq)
+pub struct LineState {
+    lexer: syntax.Lexer
+    /// Meaning depends on the language. Zero is ordinary text.
+    mode: u8 = 0
+}
+
+priv const COMMENT: u8 = 1
+priv const DQ: u8 = 2
+priv const SQ: u8 = 3
+priv const TAG: u8 = 4
+priv const SCRIPT: u8 = 5
+priv const STYLE: u8 = 6
+priv const FENCE: u8 = 7
+priv const BODY: u8 = 8
+priv const BACKTICK: u8 = 9
+
+/// Longer lines are shown in one colour. Minified files would otherwise make scrolling slow.
+priv const MAX_LEX: u64 = 20_000
+
+pub fn LineState.start(l: Lang) -> LineState {
+    LineState { lexer: syntax.start(if l.kind is .Syntax { l.hint } else { "" }) }
+}
+
+priv fn put(mut out: Vec<syntax.Span>, start: u64, end: u64, tone: syntax.Tone) {
+    if end > start { out.push(syntax.Span { start, end, tone }) }
+}
+
+/// Colours one line and moves `st` on to the next.
+pub fn lex(l: Lang, mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
+    out.clear()
+    if line.len() > MAX_LEX {
+        put(mut out, 0, line.len(), .Plain)
+        return
+    }
+    match l.kind {
+        .Plain => put(mut out, 0, line.len(), .Plain)
+        .Syntax => syntax.lex_line(mut st.lexer, line, mut out)
+        .Table => lex_table(l, mut st, line, mut out)
+        .Env => lex_env(mut st, line, mut out)
+        .Ini => lex_ini(line, mut out)
+        .Markdown => lex_markdown(mut st, line, mut out)
+        .Html => lex_html(l, mut st, line, mut out)
+        .Css => lex_css(l, mut st, line, mut out)
+    }
+}
+
+pub fn skip_space(s: [u8], from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (s[i] == ' ' || s[i] == '\t') { i += 1 }
+    i
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// End of a quoted run that starts after the opening quote, and whether it was closed.
+pub fn quoted(s: [u8], from: u64, q: u8, escapes: bool) -> (u64, bool) {
+    let i = from
+    while i < s.len() {
+        if escapes && s[i] == '\\' {
+            i += 2
+            continue
+        }
+        if s[i] == q { return (i + 1, true) }
+        i += 1
+    }
+    (s.len(), false)
+}
+
+/// Finds `needle` at or after `from`.
+pub fn find_from(line: str, needle: str, from: u64) -> Option<u64> {
+    if from > line.len() { return .None }
+    (try line.find_from(needle, from)).ok()
+}
+
+// ---- .env
+
+/// Text with `$NAME` and `${NAME}` picked out.
+priv fn env_text(s: [u8], from: u64, to: u64, base: syntax.Tone, mut out: Vec<syntax.Span>) {
+    let i = from
+    let start = from
+    while i < to {
+        if s[i] == '\\' {
+            i += 2
+            continue
+        }
+        if s[i] == '$' && i + 1 < to {
+            let e = i + 1
+            if s[e] == '{' {
+                while e < to && s[e] != '}' { e += 1 }
+                if e < to { e += 1 }
+            } else {
+                while e < to && is_word(s[e]) { e += 1 }
+            }
+            if e > i + 1 {
+                put(mut out, start, i, base)
+                put(mut out, i, e, .Variable)
+                start = e
+                i = e
+                continue
+            }
+        }
+        i += 1
+    }
+    put(mut out, start, to, base)
+}
+
+priv fn lex_env(mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
+    let s: [u8] = line
+    let i: u64 = 0
+    if st.mode == DQ || st.mode == SQ {
+        let double = st.mode == DQ
+        let (e, closed) = quoted(s, 0, if double { '"' } else { '\'' }, double)
+        if double { env_text(s, 0, e, .StringLit, mut out) } else { put(mut out, 0, e, .StringLit) }
+        if !closed { return }
+        st.mode = 0
+        i = e
+    } else {
+        i = skip_space(s, 0)
+        put(mut out, 0, i, .Space)
+        if i < s.len() && s[i] == '#' {
+            put(mut out, i, s.len(), .Comment)
+            return
+        }
+        if line[i..].starts_with("export ") {
+            put(mut out, i, i + 6, .Keyword)
+            put(mut out, i + 6, i + 7, .Space)
+            i += 7
+        }
+        let k = i
+        while i < s.len() && s[i] != '=' { i += 1 }
+        if i >= s.len() {
+            put(mut out, k, i, .Plain)
+            return
+        }
+        put(mut out, k, i, .Property)
+        put(mut out, i, i + 1, .Operator)
+        let v = skip_space(s, i + 1)
+        put(mut out, i + 1, v, .Space)
+        i = v
+        if i < s.len() && (s[i] == '"' || s[i] == '\'') {
+            let double = s[i] == '"'
+            let (e, closed) = quoted(s, i + 1, s[i], double)
+            if double { env_text(s, i, e, .StringLit, mut out) } else { put(mut out, i, e, .StringLit) }
+            if !closed {
+                st.mode = if double { DQ } else { SQ }
+                return
+            }
+            i = e
+        } else {
+            let e = env_bare_end(s, i)
+            let word = line[i..e].clone()
+            let tone: syntax.Tone = if has_word("true false yes no on off null none", word.lower()) {
+                .Constant
+            } else if (try std.num.parse_f64(word)).is_ok() {
+                .Number
+            } else {
+                .StringLit
+            }
+            env_text(s, i, e, tone, mut out)
+            i = e
+        }
+    }
+    let c = skip_space(s, i)
+    put(mut out, i, c, .Space)
+    if c < s.len() { put(mut out, c, s.len(), if s[c] == '#' { .Comment } else { .Plain }) }
+}
+
+/// End of an unquoted value: a `#` after a space starts a comment.
+pub fn env_bare_end(s: [u8], from: u64) -> u64 {
+    let e = from
+    while e < s.len() && !(s[e] == '#' && e > from && (s[e - 1] == ' ' || s[e - 1] == '\t')) { e += 1 }
+    while e > from && (s[e - 1] == ' ' || s[e - 1] == '\t') { e -= 1 }
+    e
+}
+
+// ---- INI
+
+priv fn lex_ini(line: str, mut out: Vec<syntax.Span>) {
+    let s: [u8] = line
+    let i = skip_space(s, 0)
+    put(mut out, 0, i, .Space)
+    if i >= s.len() { return }
+    if s[i] == ';' || s[i] == '#' || s[i] == '!' {
+        put(mut out, i, s.len(), .Comment)
+        return
+    }
+    if s[i] == '[' {
+        put(mut out, i, s.len(), .Type)
+        return
+    }
+    let e = i
+    while e < s.len() && s[e] != '=' && s[e] != ':' { e += 1 }
+    if e == s.len() {
+        put(mut out, i, e, .Plain)
+        return
+    }
+    put(mut out, i, e, .Property)
+    put(mut out, e, e + 1, .Operator)
+    put(mut out, e + 1, s.len(), .StringLit)
+}
+
+// ---- Languages described by a word list
+
+priv fn block_marks(l: Lang) -> (str, str) {
+    if l.comment == "//" { return ("/*", "*/") }
+    if l.hint == "ps1" { return ("<#", "#>") }
+    if l.hint == "lua" { return ("--[[", "]]") }
+    ("", "")
+}
+
+priv fn word_tone(l: Lang, line: str, from: u64, to: u64) -> syntax.Tone {
+    let s: [u8] = line
+    let word = line[from..to].clone()
+    let fold = l.hint == "ps1" || l.hint == "bat" || l.hint == "docker"
+    let key = if fold { word.lower() } else { word.clone() }
+    if has_word(l.words, key) {
+        return if has_word("true false null nil", key) { .Constant } else { .Keyword }
+    }
+    if s[from] == '-' { return .Parameter }
+    let after = skip_space(s, to)
+    if after < s.len() && s[after] == '(' { return .Function }
+    if l.hint == "make" && from == 0 { return .Function }
+    if l.hint == "ps1" && word.contains("-") { return .Function }
+    if s[from] >= 'A' && s[from] <= 'Z' && l.hint != "docker" { return .Type }
+    .Plain
+}
+
+priv fn line_comment_at(l: Lang, rest: str) -> bool {
+    if l.hint == "bat" { return rest.starts_with("::") || rest.lower().starts_with("rem ") }
+    rest.starts_with(l.comment) || (l.hint == "php" && rest.starts_with("#") && !rest.starts_with("#["))
+}
+
+priv fn lex_table(l: Lang, mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
+    let s: [u8] = line
+    let i: u64 = 0
+    let ps = l.hint == "ps1"
+    let bat = l.hint == "bat"
+    let (open, close) = block_marks(l)
+    if st.mode == COMMENT {
+        let .Some(e) = find_from(line, close, 0) else {
+            put(mut out, 0, s.len(), .Comment)
+            return
+        }
+        i = e + close.len()
+        st.mode = 0
+        put(mut out, 0, i, .Comment)
+    } else if st.mode == BACKTICK {
+        let (e, closed) = quoted(s, 0, '`', false)
+        put(mut out, 0, e, .StringLit)
+        if !closed { return }
+        st.mode = 0
+        i = e
+    }
+    while i < s.len() {
+        let c = s[i]
+        let e = i + 1
+        let tone: syntax.Tone = .Operator
+        if c == ' ' || c == '\t' {
+            e = skip_space(s, i)
+            tone = .Space
+        } else if open.len() > 0 && line[i..].starts_with(open) {
+            tone = .Comment
+            match find_from(line, close, i + open.len()) {
+                .Some(at) => e = at + close.len()
+                .None => {
+                    e = s.len()
+                    st.mode = COMMENT
+                }
+            }
+        } else if (i == 0 || !is_word(s[i - 1])) && line_comment_at(l, line[i..]) {
+            e = s.len()
+            tone = .Comment
+        } else if c == '"' || (c == '\'' && !bat) {
+            let (at, _) = quoted(s, i + 1, c, !ps && !bat)
+            e = at
+            let after = skip_space(s, e)
+            tone = if l.hint == "json" && after < s.len() && s[after] == ':' { .Property } else { .StringLit }
+        } else if c == '`' && l.hint == "go" {
+            let (at, closed) = quoted(s, i + 1, c, false)
+            e = at
+            tone = .StringLit
+            if !closed { st.mode = BACKTICK }
+        } else if is_digit(c) {
+            while e < s.len() && (is_word(s[e]) || (s[e] == '.' && e + 1 < s.len() && is_digit(s[e + 1]))) { e += 1 }
+            tone = .Number
+        } else if (c == '$' || c == '@') && e < s.len() && (is_word(s[e]) || s[e] == '(' || s[e] == '{') {
+            if s[e] == '(' || s[e] == '{' { e += 1 }
+            while e < s.len() && (is_word(s[e]) || (ps && s[e] == ':')) { e += 1 }
+            tone = .Variable
+        } else if c == '%' && bat {
+            while e < s.len() && (is_word(s[e]) || s[e] == '~' || s[e] == '%') { e += 1 }
+            tone = .Variable
+        } else if is_word(c) || (c == '-' && ps && e < s.len() && is_word(s[e])) {
+            while e < s.len() && (is_word(s[e]) || (s[e] == '-' && ps)) { e += 1 }
+            tone = word_tone(l, line, i, e)
+        } else if "(){}[],;".contains(line[i..i + 1]) {
+            tone = .Punctuation
+        }
+        put(mut out, i, e, tone)
+        i = e
+    }
+}
+
+// ---- CSS
+
+priv fn lex_css(l: Lang, mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
+    let s: [u8] = line
+    let i: u64 = 0
+    // `COMMENT` is added to `BODY`, so that a comment inside a rule returns to the rule.
+    if (st.mode & COMMENT) != 0 {
+        let .Some(e) = find_from(line, "*/", 0) else {
+            put(mut out, 0, s.len(), .Comment)
+            return
+        }
+        i = e + 2
+        st.mode = st.mode & BODY
+        put(mut out, 0, i, .Comment)
+    }
+    let opens = line.trim().ends_with("{")
+    let value = false
+    while i < s.len() {
+        let c = s[i]
+        let e = i + 1
+        let tone: syntax.Tone = .Operator
+        if c == ' ' || c == '\t' {
+            e = skip_space(s, i)
+            tone = .Space
+        } else if line[i..].starts_with("/*") {
+            tone = .Comment
+            match find_from(line, "*/", i + 2) {
+                .Some(at) => e = at + 2
+                .None => {
+                    e = s.len()
+                    st.mode = st.mode | COMMENT
+                }
+            }
+        } else if l.comment.len() > 0 && line[i..].starts_with("//") {
+            e = s.len()
+            tone = .Comment
+        } else if c == '"' || c == '\'' {
+            let (at, _) = quoted(s, i + 1, c, true)
+            e = at
+            tone = .StringLit
+        } else if c == '{' || c == '}' || c == ';' {
+            if c == '{' { st.mode = BODY }
+            if c == '}' { st.mode = 0 }
+            value = false
+            tone = .Punctuation
+        } else if c == '@' {
+            while e < s.len() && (is_word(s[e]) || s[e] == '-') { e += 1 }
+            tone = .Keyword
+        } else if is_digit(c) || (c == '#' && value) {
+            while e < s.len() && (is_word(s[e]) || s[e] == '.' || s[e] == '%') { e += 1 }
+            tone = .Number
+        } else if is_word(c) || c == '-' || c == '.' || c == '#' || c == '$' || c == '&' {
+            while e < s.len() && (is_word(s[e]) || s[e] == '-') { e += 1 }
+            let next = skip_space(s, e)
+            tone = if st.mode == BODY && !value && !opens && next < s.len() && s[next] == ':' {
+                .Property
+            } else if e < s.len() && s[e] == '(' {
+                .Function
+            } else if line[i..e].starts_with("--") || c == '$' {
+                .Variable
+            } else if value {
+                .Constant
+            } else if c == '.' || c == '#' || c == '&' {
+                .Type
+            } else {
+                .Keyword
+            }
+        } else if c == ':' && st.mode == BODY && !opens {
+            value = true
+        }
+        put(mut out, i, e, tone)
+        i = e
+    }
+}
+
+// ---- HTML and XML
+
+priv fn append(mut out: Vec<syntax.Span>, part: Vec<syntax.Span>, by: u64) {
+    for x in part { out.push(syntax.Span { start: x.start + by, end: x.end + by, tone: x.tone }) }
+}
+
+priv fn lex_html(l: Lang, mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
+    let s: [u8] = line
+    let i: u64 = 0
+    // The bits above the low four hold what follows: the raw element a tag opens, or the CSS mode.
+    while i < s.len() {
+        let low = st.mode & 0x0F
+        let high = st.mode >> 4
+        let c = s[i]
+        let e = i + 1
+        let tone: syntax.Tone = .Plain
+        if low == COMMENT {
+            tone = .Comment
+            match find_from(line, "-->", i) {
+                .Some(at) => {
+                    st.mode = 0
+                    e = at + 3
+                }
+                .None => e = s.len()
+            }
+        } else if low == SCRIPT || low == STYLE {
+            let stop = find_from(line, if low == SCRIPT { "</script" } else { "</style" }, i)
+            let to = stop ?? s.len()
+            let part: Vec<syntax.Span> = []
+            if low == SCRIPT {
+                syntax.lex_line(mut st.lexer, line[i..to], mut part)
+            } else {
+                let inner = LineState { lexer: st.lexer, mode: high }
+                lex_css(lang(9), mut inner, line[i..to], mut part)
+                st.mode = STYLE | (inner.mode << 4)
+            }
+            append(mut out, part, i)
+            if stop is .Some(at) {
+                put(mut out, at, at + 2, .Punctuation)
+                to = at + (if low == SCRIPT { 8 } else { 7 })
+                put(mut out, at + 2, to, .Keyword)
+                st.mode = TAG
+            }
+            i = to
+            continue
+        } else if low == TAG {
+            if c == '>' {
+                tone = .Punctuation
+                st.mode = high
+                if high == SCRIPT { st.lexer = syntax.start("ts") }
+            } else if (c == '/' || c == '?') && e < s.len() && s[e] == '>' {
+                e += 1
+                tone = .Punctuation
+                st.mode = 0
+            } else if c == ' ' || c == '\t' {
+                e = skip_space(s, i)
+                tone = .Space
+            } else if c == '"' || c == '\'' {
+                let (at, _) = quoted(s, i + 1, c, false)
+                e = at
+                tone = .StringLit
+            } else if c == '=' {
+                tone = .Operator
+            } else {
+                while e < s.len() && s[e] != '=' && s[e] != '>' && s[e] != ' ' && s[e] != '\t' && s[e] != '/' { e += 1 }
+                tone = .Property
+            }
+        } else if line[i..].starts_with("<!--") {
+            st.mode = COMMENT
+            continue
+        } else if c == '<' && e < s.len() && (is_word(s[e]) || s[e] == '/' || s[e] == '!' || s[e] == '?') {
+            let closing = !is_word(s[e])
+            let n = if closing { i + 2 } else { i + 1 }
+            put(mut out, i, n, .Punctuation)
+            e = n
+            while e < s.len() && (is_word(s[e]) || s[e] == '-' || s[e] == ':' || s[e] == '.') { e += 1 }
+            let name = line[n..e].clone()
+            let raw: u8 = if closing || l.hint == "xml" { 0 } else if name == "script" { SCRIPT } else if name == "style" { STYLE } else { 0 }
+            st.mode = TAG | (raw << 4)
+            i = n
+            tone = .Keyword
+        } else if c == '&' {
+            while e < s.len() && (is_word(s[e]) || s[e] == '#') { e += 1 }
+            if e < s.len() && s[e] == ';' { e += 1 }
+            tone = .Constant
+        } else {
+            while e < s.len() && s[e] != '<' && s[e] != '&' { e += 1 }
+        }
+        put(mut out, i, e, tone)
+        i = e
+    }
+}
+
+// ---- Markdown
+
+priv fn lex_markdown(mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
+    let s: [u8] = line
+    let i = skip_space(s, 0)
+    let fence = line[i..].starts_with("```") || line[i..].starts_with("~~~")
+    if st.mode == FENCE {
+        if fence {
+            put(mut out, 0, s.len(), .Punctuation)
+            st.mode = 0
+        } else if st.lexer.language is .Plain {
+            put(mut out, 0, s.len(), .StringLit)
+        } else {
+            syntax.lex_line(mut st.lexer, line, mut out)
+        }
+        return
+    }
+    if fence {
+        put(mut out, 0, i + 3, .Punctuation)
+        put(mut out, i + 3, s.len(), .Type)
+        st.mode = FENCE
+        st.lexer = syntax.start(line[i + 3..])
+        return
+    }
+    put(mut out, 0, i, .Space)
+    if i >= s.len() { return }
+    if s[i] == '#' || s[i] == '>' {
+        put(mut out, i, s.len(), if s[i] == '#' { .Keyword } else { .Comment })
+        return
+    }
+    let mark = i
+    if (s[i] == '-' || s[i] == '*' || s[i] == '+') && i + 1 < s.len() && s[i + 1] == ' ' {
+        mark = i + 1
+    } else if is_digit(s[i]) {
+        let e = i
+        while e < s.len() && is_digit(s[e]) { e += 1 }
+        if e + 1 < s.len() && s[e] == '.' && s[e + 1] == ' ' { mark = e + 1 }
+    }
+    put(mut out, i, mark, .Operator)
+    i = mark
+    let from = i
+    while i < s.len() {
+        let c = s[i]
+        let end = i
+        let tone: syntax.Tone = .Function
+        if c == '`' {
+            let (e, closed) = quoted(s, i + 1, c, false)
+            if closed { end = e }
+            tone = .StringLit
+        } else if line[i..].starts_with("**") {
+            if find_from(line, "**", i + 2) is .Some(e) { end = e + 2 }
+            tone = .Type
+        } else if c == '[' {
+            if find_from(line, "](", i) is .Some(m) {
+                if find_from(line, ")", m) is .Some(e) { end = e + 1 }
+            }
+        } else if line[i..].starts_with("https://") || line[i..].starts_with("http://") {
+            while end < s.len() && s[end] != ' ' && s[end] != ')' && s[end] != '>' { end += 1 }
+        }
+        if end > i {
+            put(mut out, from, i, .Plain)
+            put(mut out, i, end, tone)
+            i = end
+            from = end
+        } else {
+            i += 1
+            while i < s.len() && (s[i] & 0xC0) == 0x80 { i += 1 }
+        }
+    }
+    put(mut out, from, s.len(), .Plain)
+}

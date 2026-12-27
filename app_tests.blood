@@ -1,0 +1,102 @@
+namespace kvasir
+
+priv fn with_text(path: str, text: str) -> App {
+    let a = App.new()
+    a.docs[0].load(path, Decoded { text: text.clone(), encoding: .Utf8, eol: .Lf })
+    a.prepare()
+    a
+}
+
+priv fn write(mut a: App, text: str) { for c in text.split("") { if !c.is_empty() { a.update(.Text { text: c.clone() }) } } }
+
+test "undo back to the saved text is not unsaved" {
+    let a = with_text("a.env", "A=1")
+    assert a.docs[0].lang == ENV && !a.docs[0].dirty()
+    a.update(.Text { text: "x" })
+    assert a.docs[0].dirty()
+    a.run(.Undo)
+    assert !a.docs[0].dirty()
+    a.run(.ToggleEol)
+    assert a.docs[0].dirty()
+}
+
+test "closing asks about unsaved text" {
+    let a = with_text("a.txt", "hi")
+    a.update(.Text { text: "x" })
+    a.quit()
+    assert a.ask == .Unsaved(0) && a.fx.is_empty()
+    a.update(.Key { key: .Escape, mods: ui.Mods {} })
+    assert a.ask == .None && !a.quitting && a.docs[0].buf.text() == "xhi"
+    a.quit()
+    a.update(.Answer(1))
+    assert a.fx.len() == 1 && a.fx[0] == .Quit
+}
+
+test "colours stay right after an edit above" {
+    let text = ""
+    for i in 0..200 { text.push("let a$i = 1\n") }
+    let a = with_text("a.ts", text)
+    a.docs[0].buf.go(Pos { line: 150, col: 0 }, false)
+    a.reveal(false)
+    a.prepare()
+    let at = 150 - a.docs[0].seen_from
+    assert a.docs[0].seen[at][0].tone == .Keyword
+    a.docs[0].buf.go(Pos {}, false)
+    a.update(.Text { text: "/" })
+    a.update(.Text { text: "*" })
+    a.docs[0].buf.go(Pos { line: 150, col: 0 }, false)
+    a.reveal(false)
+    a.prepare()
+    assert a.docs[0].seen[150 - a.docs[0].seen_from][0].tone == .Comment
+}
+
+test "find steps through the hits and replaces" {
+    let a = with_text("a.txt", "one two one\none")
+    a.run(.Replace)
+    write(mut a, "one")
+    assert a.hits.len() == 3 && a.hit_no() == 1
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert a.hit_no() == 2
+    a.update(.Key { key: .Tab, mods: ui.Mods {} })
+    write(mut a, "1")
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert a.docs[0].buf.text() == "one two 1\none"
+    a.update(.Find(5))
+    assert a.docs[0].buf.text() == "1 two 1\n1"
+}
+
+test "the palette runs a command" {
+    let a = with_text("a.json", "{\"a\":1}")
+    a.run(.Palette)
+    write(mut a, "format")
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert a.panel == .None
+    assert a.docs[0].buf.lines.len() == 3
+}
+
+test "go to line" {
+    let a = with_text("a.txt", "a\nbcd\ne")
+    a.run(.GoTo)
+    write(mut a, "2:3")
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert a.docs[0].buf.caret == (Pos { line: 1, col: 2 })
+}
+
+test "tabs by number, a closed tab again and the word at the caret" {
+    let a = with_text("/a.txt", "one two\ntwo")
+    a.add_blank()
+    a.run(.GoTab(0))
+    assert a.tab == 0
+    a.run(.GoTab(8))
+    assert a.tab == 1
+    a.run(.GoTab(0))
+    a.docs[0].buf.go(Pos { line: 0, col: 5 }, false)
+    a.run(.FindWord)
+    assert a.hits.len() == 2 && a.docs[0].buf.caret == (Pos { line: 1, col: 3 })
+    a.run(.CloseTab)
+    a.run(.Reopen)
+    assert a.fx.len() == 1 && a.fx[0] == (Fx.Open { path: "/a.txt" })
+    a.fx.clear()
+    a.run(.Reopen)
+    assert a.fx.is_empty()
+}

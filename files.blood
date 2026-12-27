@@ -1,0 +1,186 @@
+/// Reading and writing files.
+namespace kvasir
+
+pub const MAX_FILE: u64 = 67_108_864
+
+priv fn same_path(a: str, b: str) -> bool { a.lower().replace("/", "\\") == b.lower().replace("/", "\\") }
+
+priv fn no_stamp() -> Stamp { Stamp {} }
+
+/// Follows symbolic links, so that saving changes the file and not the link.
+priv fn real(path: str) -> str needs { std.sys.Fs } {
+    let at = path.clone()
+    for _i in 0..16u64 {
+        let .Some(s) = (try std.sys.Fs.stat(at)).ok() else { break }
+        if !(s.kind is .Symlink) { break }
+        let .Some(to) = (try std.sys.Fs.read_link(at)).ok() else { break }
+        let whole = to.starts_with("/") || to.starts_with("\\") || to.contains(":")
+        at = if whole { move to } else if folder(at) is .Some(dir) { "$dir/$to" } else { move to }
+    }
+    at
+}
+
+priv fn stamp(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let .Some(s) = (try std.sys.Fs.stat(real(path))).ok() else { return .None }
+    .Some(Stamp { len: s.len, time: s.modified.ns })
+}
+
+priv fn read_file(path: str) -> Result<Decoded, str> needs { std.sys.Fs } {
+    try {
+        let from = real(path)
+        let s = std.sys.Fs.stat(from)?
+        if s.kind is .Dir { return .Err("${file_name(path)} is a folder") }
+        if s.len > MAX_FILE { return .Err("${file_name(path)} is larger than 64 MB") }
+        let got = decode(std.sys.Fs.read(from)?)
+        if got.binary { return .Err("${file_name(path)} is not a text file") }
+        .Ok(move got)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err("Could not open ${file_name(path)}: ${kind.message()}")
+    }
+}
+
+/// Opens a file in a tab, or goes to the tab that already has it. A path that does not exist yet
+/// becomes a new file with that name.
+pub fn App.open(mut a: App, path: str) needs { std.sys.Fs } {
+    for i in 0..a.docs.len() {
+        if !a.docs[i].path.is_empty() && same_path(a.docs[i].path, path) {
+            a.show(i)
+            return
+        }
+    }
+    let found = (try std.sys.Fs.exists(path)).ok().unwrap_or(false)
+    let got: Result<Decoded, str> = if found { read_file(path) } else { .Ok(Decoded { text: "", encoding: .Utf8, eol: if is_env_name(file_name(path).lower()) { .Lf } else { native_eol() } }) }
+    match move got {
+        .Err(why) => a.say(why, true)
+        .Ok(d) => {
+            if !a.is_blank(a.tab) {
+                a.docs.push(Doc.new(""))
+                a.tab = a.docs.len() - 1
+            }
+            a.docs[a.tab].load(path, d)
+            a.docs[a.tab].stamp = stamp(path).unwrap_or(Stamp {})
+            a.show(a.tab)
+            if !found { a.say("New file. It is created when you save", false) }
+            if d.mixed { a.say("Mixed line endings. Saving makes them all ${d.eol.label()}", false) }
+        }
+    }
+}
+
+/// Writes a tab to `path`. Stops and asks when the file on disk is not the one that was opened.
+pub fn App.write(mut a: App, tab: u64, path: str, force: bool) -> bool needs { std.sys.Fs } {
+    if !force && a.docs[tab].stamp != no_stamp() {
+        if stamp(path) is .Some(now) {
+            if now != a.docs[tab].stamp {
+                a.show(tab)
+                a.ask = .Changed(tab)
+                return false
+            }
+        }
+    }
+    let bytes = match encode(a.docs[tab].buf.text(), a.docs[tab].encoding, a.docs[tab].eol) {
+        .Ok(b) => move b
+        .Err(why) => {
+            a.say(why, true)
+            a.saved(tab, false)
+            return false
+        }
+    }
+    let failed = try {
+        std.sys.Fs.write(real(path), bytes)?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Could not save: ${kind.message()}"
+    }
+    if !failed.is_empty() {
+        a.say(failed, true)
+        a.saved(tab, false)
+        return false
+    }
+    let renamed = !same_path(a.docs[tab].path, path)
+    a.docs[tab].path = path.clone()
+    a.docs[tab].name = file_name(path)
+    if renamed { a.docs[tab].lang = detect(path, a.docs[tab].buf.lines[0]) }
+    a.docs[tab].saved = hash(a.docs[tab].buf.text())
+    a.docs[tab].saved_enc = a.docs[tab].encoding
+    a.docs[tab].saved_eol = a.docs[tab].eol
+    a.docs[tab].edited = false
+    a.docs[tab].mixed = false
+    a.docs[tab].stale = false
+    a.docs[tab].stamp = stamp(path).unwrap_or(Stamp {})
+    a.docs[tab].buf.step()
+    a.say("Saved ${a.docs[tab].name}", false)
+    a.saved(tab, true)
+    true
+}
+
+/// Reads the file again and keeps the caret where it was.
+pub fn App.reload(mut a: App, tab: u64) needs { std.sys.Fs } {
+    let path = a.docs[tab].path.clone()
+    match read_file(path) {
+        .Err(why) => a.say(why, true)
+        .Ok(d) => {
+            let at = a.docs[tab].buf.caret
+            let y = a.docs[tab].y
+            a.docs[tab].load(path, d)
+            a.docs[tab].buf.go(at, false)
+            a.docs[tab].y = y
+            a.docs[tab].goal = y
+            a.docs[tab].stamp = stamp(path).unwrap_or(Stamp {})
+            a.hits_tab = 9999
+        }
+    }
+}
+
+/// Notices when another program has changed the open file.
+pub fn App.check_disk(mut a: App) needs { std.sys.Fs } {
+    let t = a.tab
+    if a.docs[t].path.is_empty() || a.docs[t].stamp == no_stamp() || a.docs[t].stale || !(a.ask is .None) { return }
+    let .Some(now) = stamp(a.docs[t].path) else { return }
+    if now == a.docs[t].stamp { return }
+    if a.docs[t].dirty() {
+        a.docs[t].stale = true
+        a.say("${a.docs[t].name} was changed by another program", true)
+    } else {
+        a.reload(t)
+        a.say("${a.docs[t].name} was changed by another program and has been read again", false)
+    }
+}
+
+priv fn folder(path: str) -> Option<str> {
+    let s: [u8] = path
+    let i = s.len()
+    while i > 0 && s[i - 1] != '\\' && s[i - 1] != '/' { i -= 1 }
+    if i > 1 { .Some(path[..i - 1].clone()) } else { .None }
+}
+
+/// Does the queued work that touches files or shows a system dialog.
+pub fn App.perform(mut a: App, fx: Fx) needs { std.sys.Fs, ui.desktop.Host } {
+    match fx {
+        .OpenDialog => {
+            match try ui.desktop.open_files(ui.desktop.OpenFileOptions { allows_multiple: true, directory: folder(a.docs[a.tab].path) }) {
+                .Ok(got) => if got is .Some(paths) { for p in paths { a.open(p) } }
+                .Err(_) => a.say("The file dialog could not be shown", true)
+            }
+        }
+        .Open { path } => a.open(path)
+        .Save { tab } => {
+            if a.docs[tab].path.is_empty() { a.perform(.SaveAs { tab }) } else {
+                let path = a.docs[tab].path.clone()
+                let _ = a.write(tab, path, false)
+            }
+        }
+        .SaveAs { tab } => {
+            let name = a.docs[tab].name.clone()
+            match try ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some(name), directory: folder(a.docs[tab].path) }) {
+                .Ok(got) => if got is .Some(path) { let _ = a.write(tab, path, true) } else { a.saved(tab, false) }
+                .Err(_) => {
+                    a.say("The save dialog could not be shown", true)
+                    a.saved(tab, false)
+                }
+            }
+        }
+        .Reload { tab } => a.reload(tab)
+        .Reveal { path } => if (try ui.desktop.reveal_file(path)) is .Err(_) { a.say(if mac() { "Finder could not be opened" } else { "File Explorer could not be opened" }, true) }
+        .Copy { .. } | .Paste | .Quit => ()
+    }
+}

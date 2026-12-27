@@ -1,0 +1,151 @@
+namespace kvasir
+
+priv fn typed(start: str, keys: str) -> Buffer {
+    let b = Buffer.from_text(start)
+    b.go(b.end(), false)
+    for part in keys.split("|") {
+        if part == "ENTER" { b.newline("    ") } else if part == "BACK" { let _ = b.key(.Backspace, ui.Mods {}, 10) } else { b.type_pairs(part, "    ") }
+    }
+    b
+}
+
+test "brackets and quotes come in pairs" {
+    assert typed("", "(").text() == "()"
+    assert typed("", "(|)").text() == "()"
+    assert typed("", "(|BACK").text() == ""
+    assert typed("", "\"|a|\"").text() == "\"a\""
+    // An apostrophe inside a word stays single.
+    assert typed("don", "'|t").text() == "don't"
+    assert typed("", "f|{|ENTER|x").text() == "f{\n    x\n}"
+    assert typed("if a:", "ENTER|b").text() == "if a:\n    b"
+    assert typed("    a", "ENTER|b").text() == "    a\n    b"
+    assert typed("{\n    ", "}").text() == "{\n}"
+}
+
+test "wrapping keeps the selection" {
+    let b = Buffer.from_text("abc")
+    b.caret = b.end()
+    b.type_pairs("(", "    ")
+    assert b.text() == "(abc)"
+    let (from, to) = b.sel()
+    assert b.slice(from, to) == "abc"
+}
+
+test "line commands" {
+    let b = Buffer.from_text("one\ntwo\nthree")
+    b.duplicate()
+    assert b.text() == "one\none\ntwo\nthree"
+    b.delete_lines()
+    assert b.text() == "one\ntwo\nthree"
+    b.go(Pos { line: 2, col: 0 }, false)
+    b.move_lines(false)
+    assert b.text() == "one\nthree\ntwo"
+    b.move_lines(true)
+    assert b.text() == "one\ntwo\nthree"
+    b.go(Pos {}, false)
+    b.sort_lines()
+    assert b.text() == "one\nthree\ntwo"
+    b.go(b.end(), false)
+    b.delete_lines()
+    assert b.text() == "one\nthree"
+}
+
+test "comments go on and off again" {
+    let text = "a\n\n    b"
+    let b = Buffer.from_text(text)
+    b.caret = b.end()
+    b.toggle_comment("#")
+    assert b.text() == "# a\n\n#     b"
+    b.toggle_comment("#")
+    assert b.text() == text
+}
+
+test "indent and dedent" {
+    let b = Buffer.from_text("a\nb")
+    b.caret = b.end()
+    b.indent("  ")
+    assert b.text() == "  a\n  b"
+    b.dedent("  ")
+    assert b.text() == "a\nb"
+}
+
+test "up and down keep the column" {
+    let b = Buffer.from_text("abcdef\nx\nabcdef")
+    b.go(Pos { line: 0, col: 5 }, false)
+    let _ = b.key(.Down, ui.Mods {}, 10)
+    assert b.caret == (Pos { line: 1, col: 1 })
+    let _ = b.key(.Down, ui.Mods {}, 10)
+    assert b.caret == (Pos { line: 2, col: 5 })
+}
+
+test "every command has a name and the palette lists it" {
+    for c in COMMANDS {
+        let (name, _) = c.info()
+        assert !name.is_empty()
+    }
+    assert keymap(.Char { ch: 'S' }, ui.Mods { cmd: true, shift: true }) == .Some(.SaveAs)
+    assert keymap(.Char { ch: 's' }, ui.Mods {}) == .None
+    assert fuzzy("Format file", "ff") is .Some(_)
+    assert fuzzy("Format file", "xyz") is .None
+}
+
+test "delete to the line ends, join, open lines and jump between brackets" {
+    let word = ui.Mods { ctrl: true, shift: true }
+    let b = Buffer.from_text("one two\n    three\n\nfour")
+    b.go(Pos { line: 0, col: 3 }, false)
+    let _ = b.key(.Delete, word, 10)
+    assert b.lines[0] == "one"
+    let _ = b.key(.Backspace, word, 10)
+    assert b.lines[0] == ""
+    let _ = b.undo_step()
+    let _ = b.undo_step()
+    assert b.lines[0] == "one two"
+    b.join()
+    assert b.text() == "one two three\n\nfour" && b.caret == (Pos { line: 0, col: 7 })
+    b.go(Pos { line: 2, col: 2 }, false)
+    b.join()
+    assert b.text() == "one two three\n\nfour"
+
+    let c = Buffer.from_text("  ab")
+    c.open_line(false, "  ")
+    c.type_text("x")
+    c.open_line(true, "  ")
+    c.type_text("y")
+    assert c.text() == "  ab\n  y\n  x"
+
+    let d = Buffer.from_text("f(a[1])")
+    d.go(Pos { line: 0, col: 1 }, false)
+    assert d.go_bracket() && d.caret == (Pos { line: 0, col: 6 })
+    assert d.go_bracket() && d.caret == (Pos { line: 0, col: 1 })
+    d.go(Pos {}, false)
+    assert !d.go_bracket()
+}
+
+test "shortcuts on Windows and on a Mac" {
+    let ctrl = ui.Mods { ctrl: true }
+    let cmd = ui.Mods { cmd: true }
+    let opt = ui.Mods { opt: true }
+    assert keymap_win(.Char { ch: '3' }, ctrl) == .Some(.GoTab(2))
+    assert keymap_win(.Char { ch: '7' }, ui.Mods { ctrl: true, shift: true }) == .Some(.Comment)
+    assert keymap_win(.Char { ch: 't' }, ui.Mods { ctrl: true, shift: true }) == .Some(.Reopen)
+    // AltGr types characters, so it never runs a command.
+    assert keymap_win(.Char { ch: '7' }, ui.Mods { ctrl: true, opt: true }) == .None
+    assert keymap_win(.Char { ch: 229 }, ctrl) == .None
+    assert keymap_win(.Char { ch: 'q' }, ctrl) == .Some(.Comment)
+    // Command+Q belongs to the system, and Option types characters.
+    assert keymap_mac(.Char { ch: 'q' }, cmd) == .None
+    assert keymap_mac(.Char { ch: '8' }, opt) == .None
+    assert keymap_mac(.Char { ch: 'h' }, opt) == .None
+    assert keymap_mac(.Char { ch: 's' }, cmd) == .Some(.Save)
+    assert keymap_mac(.Char { ch: 'g' }, cmd) == .Some(.FindNext)
+    assert keymap_mac(.Char { ch: 'f' }, ui.Mods { cmd: true, opt: true }) == .Some(.Replace)
+    assert nav_mac(.Left, cmd) == (ui.KeyIn.Home, ui.Mods {})
+    assert nav_mac(.Up, ui.Mods { cmd: true, shift: true }) == (ui.KeyIn.Home, ui.Mods { ctrl: true, shift: true })
+    assert nav_mac(.Up, opt) == (ui.KeyIn.Up, opt)
+    let (_, keys) = Cmd.Save.shown(true)
+    assert keys == "⌘S"
+    for c in COMMANDS {
+        let (_, k) = c.shown(true)
+        assert !k.contains("Ctrl") && !k.contains("Alt")
+    }
+}

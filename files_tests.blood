@@ -1,0 +1,58 @@
+namespace kvasir
+
+test "a .env file opens, edits and saves without touching the rest" {
+    provide { std.sys.MemFs } {
+        let raw = std.bytes.of_str("# demo\r\nPORT=3000\r\nNAME=\"Å\"\r\n")
+        std.sys.Fs.write("/p.env", raw)?
+        let a = App.new()
+        a.open("/p.env")
+        assert a.docs.len() == 1 && a.docs[0].lang == ENV && a.docs[0].eol == .Crlf
+        assert a.write(0, "/p.env", false)
+        assert std.sys.Fs.read("/p.env")? == raw.clone()
+        a.docs[0].buf.go(Pos { line: 1, col: 9 }, false)
+        a.update(.Text { text: "1" })
+        assert a.docs[0].dirty()
+        assert a.write(0, "/p.env", false) && !a.docs[0].dirty()
+        assert std.sys.Fs.read("/p.env")? == std.bytes.of_str("# demo\r\nPORT=30001\r\nNAME=\"Å\"\r\n")
+    }
+}
+
+test "a file changed elsewhere is never overwritten silently" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.txt", std.bytes.of_str("one"))?
+        let a = App.new()
+        a.open("/a.txt")
+        a.update(.Text { text: "x" })
+        std.sys.Fs.write("/a.txt", std.bytes.of_str("other"))?
+        assert !a.write(0, "/a.txt", false)
+        assert a.ask == .Changed(0)
+        assert std.sys.Fs.read("/a.txt")? == std.bytes.of_str("other")
+        a.update(.Answer(0))
+        assert a.fx.len() == 1
+        assert a.write(0, "/a.txt", false)
+        assert std.sys.Fs.read("/a.txt")? == std.bytes.of_str("xone")
+    }
+}
+
+test "binary files, folders and missing files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.bin", std.bytes.of_str("a\0b\0\0"))?
+        let a = App.new()
+        a.open("/a.bin")
+        assert a.note_bad && a.is_blank(0)
+        a.open("/new.json")
+        assert a.docs[0].lang == JSON && !a.docs[0].dirty()
+        assert !std.sys.Fs.exists("/new.json")?
+    }
+}
+
+test "an unsaved change elsewhere reloads a clean tab" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.txt", std.bytes.of_str("one"))?
+        let a = App.new()
+        a.open("/a.txt")
+        std.sys.Fs.write("/a.txt", std.bytes.of_str("other"))?
+        a.check_disk()
+        assert a.docs[0].buf.text() == "other"
+    }
+}

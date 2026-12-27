@@ -1,0 +1,395 @@
+/// Editing keys and line commands on a `Buffer`.
+namespace kvasir
+
+/// Moves the caret, extending the selection when `keep` is set.
+pub fn Buffer.go(mut b: Buffer, to: Pos, keep: bool) {
+    b.caret = b.clamp(to)
+    if !keep { b.anchor = b.caret }
+    b.want = b.visual(b.caret)
+    b.typing = false
+}
+
+/// Moves up or down and keeps the column across shorter lines.
+priv fn Buffer.vertical(mut b: Buffer, down: bool, n: u64, keep: bool) {
+    let last = b.lines.len() - 1
+    let want = b.want
+    let line = b.caret.line
+    let to = if down {
+        if line == last { b.end() } else {
+            let l = std.num.min<u64>(last, line + n)
+            Pos { line: l, col: byte_col(b.lines[l], want.to_f32()) }
+        }
+    } else if line == 0 { Pos {} } else {
+        let l = if line > n { line - n } else { 0 }
+        Pos { line: l, col: byte_col(b.lines[l], want.to_f32()) }
+    }
+    b.go(to, keep)
+    b.want = want
+}
+
+/// Home goes to the first character that is not a space, then to the line start.
+priv fn Buffer.home(b: Buffer) -> Pos {
+    let ind = indent_len(b.lines[b.caret.line])
+    Pos { line: b.caret.line, col: if b.caret.col == ind { 0 } else { ind } }
+}
+
+/// Keys that work in every text area. Returns false when the key is not one of them.
+pub fn Buffer.key(mut b: Buffer, key: ui.KeyIn, m: ui.Mods, page: u64) -> bool {
+    let ctrl = m.cmd || m.ctrl
+    if m.opt { return false }
+    match key {
+        .Left => {
+            let (lo, _) = b.sel()
+            let to = if b.has_sel() && !m.shift && !ctrl { lo } else if ctrl { b.word_left(b.caret) } else { b.left(b.caret) }
+            b.go(to, m.shift)
+        }
+        .Right => {
+            let (_, hi) = b.sel()
+            let to = if b.has_sel() && !m.shift && !ctrl { hi } else if ctrl { b.word_right(b.caret) } else { b.right(b.caret) }
+            b.go(to, m.shift)
+        }
+        .Up => b.vertical(false, 1, m.shift)
+        .Down => b.vertical(true, 1, m.shift)
+        .PageUp => b.vertical(false, page, m.shift)
+        .PageDown => b.vertical(true, page, m.shift)
+        .Home => b.go(if ctrl { Pos {} } else { b.home() }, m.shift)
+        .End => b.go(if ctrl { b.end() } else { Pos { line: b.caret.line, col: b.lines[b.caret.line].len() } }, m.shift)
+        .Backspace => if ctrl && m.shift && !b.has_sel() { b.erase_line(false) } else { b.erase(false, ctrl) }
+        .Delete => if ctrl && m.shift && !b.has_sel() { b.erase_line(true) } else { b.erase(true, ctrl) }
+        _ => return false
+    }
+    true
+}
+
+/// Deletes from the caret to the start or the end of its line.
+priv fn Buffer.erase_line(mut b: Buffer, ahead: bool) {
+    let at = b.caret
+    b.step()
+    if ahead { b.replace(at, Pos { line: at.line, col: b.lines[at.line].len() }, "") } else { b.replace(Pos { line: at.line, col: 0 }, at, "") }
+    b.step()
+}
+
+priv fn Buffer.erase(mut b: Buffer, ahead: bool, word: bool) {
+    b.step()
+    if b.has_sel() {
+        b.insert("")
+        return
+    }
+    let at = b.caret
+    if ahead {
+        b.replace(at, if word { b.word_right(at) } else { b.right(at) }, "")
+        return
+    }
+    let from = if word { b.word_left(at) } else { b.left(at) }
+    let s: [u8] = b.lines[at.line]
+    if !word && at.col > 0 {
+        // Backspace in the indentation goes to the previous stop.
+        let ind = indent_len(b.lines[at.line])
+        if at.col <= ind && s[at.col - 1] == ' ' {
+            let n = (at.col - 1) % TAB + 1
+            let k: u64 = 0
+            while k < n && s[at.col - 1 - k] == ' ' { k += 1 }
+            from = Pos { line: at.line, col: at.col - k }
+        }
+        // An empty pair goes away together.
+        if at.col < s.len() && closer(s[at.col - 1]) == s[at.col] && s[at.col] != 0 {
+            b.replace(from, Pos { line: at.line, col: at.col + 1 }, "")
+            return
+        }
+    }
+    b.replace(from, at, "")
+}
+
+/// The character that closes `c`, or 0.
+pub fn closer(c: u8) -> u8 {
+    if c == '(' { return ')' }
+    if c == '[' { return ']' }
+    if c == '{' { return '}' }
+    if c == '"' || c == '\'' || c == '`' { return c }
+    0
+}
+
+priv fn close_text(c: u8) -> str {
+    if c == ')' { return ")" }
+    if c == ']' { return "]" }
+    if c == '}' { return "}" }
+    if c == '"' { return "\"" }
+    if c == '\'' { "'" } else { "`" }
+}
+
+/// Typing with bracket and quote pairs.
+pub fn Buffer.type_pairs(mut b: Buffer, text: str, unit: str) {
+    if text.len() != 1 {
+        b.type_text(text)
+        return
+    }
+    let c = text.byte(0)
+    let close = closer(c)
+    let quote = close == c
+    if b.has_sel() {
+        if close == 0 {
+            b.type_text(text)
+            return
+        }
+        // Wrap the selection and keep it selected.
+        let (from, to) = b.sel()
+        let inner = b.slice(from, to)
+        let end = close_text(close)
+        b.step()
+        b.replace(from, to, "$text$inner$end")
+        b.anchor = Pos { line: from.line, col: from.col + 1 }
+        b.caret = Pos { line: b.caret.line, col: b.caret.col - 1 }
+        b.step()
+        return
+    }
+    let at = b.caret
+    let s: [u8] = b.lines[at.line]
+    let next: u8 = if at.col < s.len() { s[at.col] } else { 0 }
+    let prev: u8 = if at.col > 0 { s[at.col - 1] } else { 0 }
+    if next == c && (quote || c == ')' || c == ']' || c == '}') {
+        b.go(Pos { line: at.line, col: at.col + 1 }, false)
+        return
+    }
+    let room = next == 0 || next == ' ' || next == ')' || next == ']' || next == '}' || next == ',' || next == ';'
+    if close != 0 && room && !(quote && (is_word(prev) || prev == c)) {
+        let end = close_text(close)
+        b.type_text("$text$end")
+        b.caret = Pos { line: at.line, col: at.col + 1 }
+        b.anchor = b.caret
+        b.want = b.visual(b.caret)
+        return
+    }
+    if c == '}' && at.col > 0 && indent_len(b.lines[at.line]) == at.col && b.lines[at.line].ends_with(unit) {
+        b.step()
+        b.replace(Pos { line: at.line, col: at.col - unit.len() }, at, text)
+        return
+    }
+    b.type_text(text)
+}
+
+/// A line break that keeps the indentation and opens up a bracket pair.
+pub fn Buffer.newline(mut b: Buffer, unit: str) {
+    b.step()
+    let (from, to) = b.sel()
+    let line = b.lines[from.line].clone()
+    let ind = line[..std.num.min<u64>(indent_len(line), from.col)].clone()
+    let head = line[..from.col].trim_end()
+    let last: u8 = if head.is_empty() { 0 } else { head.byte(head.len() - 1) }
+    let opens = last == '{' || last == '[' || last == '(' || last == ':'
+    let tail = b.lines[to.line].clone()
+    let next: u8 = if to.col < tail.len() { tail.byte(to.col) } else { 0 }
+    if opens && last != ':' && next == closer(last) {
+        b.insert("\n$ind$unit\n$ind")
+        let at = Pos { line: from.line + 1, col: ind.len() + unit.len() }
+        b.go(at, false)
+    } else if opens && (last != ':' || next == 0 && !head.contains("=")) && !head.is_empty() {
+        b.insert("\n$ind$unit")
+    } else {
+        b.insert("\n$ind")
+    }
+    b.step()
+}
+
+pub fn Buffer.indent(mut b: Buffer, unit: str) {
+    let (a, z) = b.sel_lines()
+    if a == z && !(b.has_sel() && b.slice_covers(a)) {
+        b.step()
+        if unit == "\t" {
+            b.insert("\t")
+        } else {
+            let (from, _) = b.sel()
+            let n = unit.len() - b.visual(from) % unit.len()
+            b.insert(" ".repeat(n))
+        }
+        return
+    }
+    let out = ""
+    for i in a..z + 1 {
+        if i > a { out.push("\n") }
+        if !b.lines[i].is_empty() { out.push(unit) }
+        out.push(b.lines[i])
+    }
+    b.replace_lines(a, z, out, true)
+}
+
+priv fn Buffer.slice_covers(b: Buffer, line: u64) -> bool {
+    let (from, to) = b.sel()
+    from.col <= indent_len(b.lines[line]) && (to.line > line || to.col == b.lines[line].len())
+}
+
+pub fn Buffer.dedent(mut b: Buffer, unit: str) {
+    let (a, z) = b.sel_lines()
+    let out = ""
+    let keep = b.has_sel()
+    let caret = b.caret
+    let cut: u64 = 0
+    for i in a..z + 1 {
+        if i > a { out.push("\n") }
+        let s: [u8] = b.lines[i]
+        let k: u64 = 0
+        if s.len() > 0 && s[0] == '\t' { k = 1 } else {
+            while k < unit.len() && k < s.len() && s[k] == ' ' { k += 1 }
+        }
+        if i == caret.line { cut = k }
+        out.push(b.lines[i][k..])
+    }
+    b.replace_lines(a, z, out, keep)
+    if !keep { b.go(Pos { line: caret.line, col: if caret.col > cut { caret.col - cut } else { 0 } }, false) }
+}
+
+/// Adds the line comment to every line, or takes it away when they all have it.
+pub fn Buffer.toggle_comment(mut b: Buffer, mark: str) {
+    let (a, z) = b.sel_lines()
+    let caret = b.caret
+    let keep = b.has_sel()
+    let all = true
+    let least: u64 = 1_000_000
+    for i in a..z + 1 {
+        let ind = indent_len(b.lines[i])
+        if ind == b.lines[i].len() { continue }
+        least = std.num.min<u64>(least, ind)
+        if !b.lines[i][ind..].starts_with(mark) { all = false }
+    }
+    if least == 1_000_000 { return }
+    let gap = if mark.ends_with(" ") { "" } else { " " }
+    let out = ""
+    for i in a..z + 1 {
+        if i > a { out.push("\n") }
+        let line = b.lines[i].clone()
+        let ind = indent_len(line)
+        if ind == line.len() {
+            out.push(line)
+        } else if all {
+            let rest = line[ind + mark.len()..].clone()
+            out.push(line[..ind])
+            out.push(if rest.starts_with(" ") { rest[1..].clone() } else { rest })
+        } else {
+            out.push(line[..least])
+            out.push(mark)
+            out.push(gap)
+            out.push(line[least..])
+        }
+    }
+    let before = b.lines[caret.line].len()
+    b.replace_lines(a, z, out, keep)
+    if !keep {
+        let after = b.lines[caret.line].len()
+        let col = if after >= before { caret.col + (after - before) } else if caret.col > before - after { caret.col - (before - after) } else { 0 }
+        b.go(Pos { line: caret.line, col }, false)
+    }
+}
+
+pub fn Buffer.duplicate(mut b: Buffer) {
+    b.step()
+    if b.has_sel() {
+        let (from, to) = b.sel()
+        let text = b.slice(from, to)
+        b.replace(to, to, text)
+        b.anchor = to
+    } else {
+        let at = b.caret
+        let line = b.lines[at.line].clone()
+        let end = Pos { line: at.line, col: line.len() }
+        b.replace(end, end, "\n$line")
+        b.go(Pos { line: at.line + 1, col: at.col }, false)
+    }
+    b.step()
+}
+
+pub fn Buffer.delete_lines(mut b: Buffer) {
+    b.step()
+    let (a, z) = b.sel_lines()
+    let col = b.caret.col
+    if z + 1 < b.lines.len() {
+        b.replace(Pos { line: a, col: 0 }, Pos { line: z + 1, col: 0 }, "")
+    } else if a > 0 {
+        b.replace(Pos { line: a - 1, col: b.lines[a - 1].len() }, Pos { line: z, col: b.lines[z].len() }, "")
+    } else {
+        b.replace(Pos {}, b.end(), "")
+    }
+    b.go(Pos { line: a, col }, false)
+    b.step()
+}
+
+/// Joins the selected lines, or the caret's line and the next, with one space in between.
+pub fn Buffer.join(mut b: Buffer) {
+    let (a, z) = b.sel_lines()
+    if a == z { z += 1 }
+    if z >= b.lines.len() { return }
+    let out = b.lines[a].trim_end().clone()
+    let col = out.len()
+    for i in a + 1..z + 1 {
+        let part = b.lines[i].trim()
+        if part.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(part)
+    }
+    b.replace_lines(a, z, out, false)
+    b.go(Pos { line: a, col }, false)
+}
+
+/// Starts an empty line under or over the caret's line, with the same indentation.
+pub fn Buffer.open_line(mut b: Buffer, above: bool, unit: str) {
+    let line = b.caret.line
+    if !above {
+        b.go(Pos { line, col: b.lines[line].len() }, false)
+        b.newline(unit)
+        return
+    }
+    let ind = b.lines[line][..indent_len(b.lines[line])].clone()
+    let at = Pos { line, col: 0 }
+    b.step()
+    b.replace(at, at, "$ind\n")
+    b.go(Pos { line, col: ind.len() }, false)
+    b.step()
+}
+
+/// Goes from a bracket next to the caret to its partner. Returns false when there is none.
+pub fn Buffer.go_bracket(mut b: Buffer) -> bool {
+    let .Some(pair) = b.match_bracket() else { return false }
+    let (open, close) = pair
+    let at = b.caret
+    let on_open = at == open || (at != close && at.line == open.line && at.col == open.col + 1)
+    b.go(if on_open { close } else { open }, false)
+    true
+}
+
+pub fn Buffer.move_lines(mut b: Buffer, down: bool) {
+    let (a, z) = b.sel_lines()
+    if down && z + 1 >= b.lines.len() || !down && a == 0 { return }
+    let caret = b.caret
+    let anchor = b.anchor
+    let block = b.slice(Pos { line: a, col: 0 }, Pos { line: z, col: b.lines[z].len() })
+    if down {
+        let next = b.lines[z + 1].clone()
+        b.replace_lines(a, z + 1, "$next\n$block", false)
+        b.caret = b.clamp(Pos { line: caret.line + 1, col: caret.col })
+        b.anchor = b.clamp(Pos { line: anchor.line + 1, col: anchor.col })
+    } else {
+        let prev = b.lines[a - 1].clone()
+        b.replace_lines(a - 1, z, "$block\n$prev", false)
+        b.caret = b.clamp(Pos { line: caret.line - 1, col: caret.col })
+        b.anchor = b.clamp(Pos { line: anchor.line - 1, col: anchor.col })
+    }
+    b.want = b.visual(b.caret)
+}
+
+/// Sorts the selected lines, or every line.
+pub fn Buffer.sort_lines(mut b: Buffer) {
+    let (a, z) = if b.has_sel() { b.sel_lines() } else { (0u64, b.lines.len() - 1) }
+    if !b.has_sel() && z > a && b.lines[z].is_empty() { z -= 1 }
+    let part: Vec<str> = []
+    for i in a..z + 1 { part.push(b.lines[i].clone()) }
+    part.sort()
+    b.replace_lines(a, z, join_lines(part), b.has_sel())
+}
+
+/// Changes the case of the selection, or of the word at the caret.
+pub fn Buffer.change_case(mut b: Buffer, upper: bool) {
+    let (from, to) = if b.has_sel() { b.sel() } else { b.word_at(b.caret) }
+    let old = b.slice(from, to)
+    b.step()
+    b.replace(from, to, if upper { old.upper() } else { old.lower() })
+    b.anchor = from
+    b.step()
+}

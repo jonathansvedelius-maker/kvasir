@@ -1,0 +1,61 @@
+/// Development only: renders the app offscreen to PNG files. `blood build kvasir.shots.main -o shots.exe`
+namespace kvasir
+
+fn shot(mut a: App, w_pt: f32, h_pt: f32, out: str) -> bool needs { ui.WindowHost } {
+    let sh = ui.Window.open(w_pt, h_pt, "shot", if a.dark { .Dark } else { .Light }, ui.SurfaceMode.Headless)
+    if !sh.is_open() { return false }
+    defer sh.close()
+    code_face(mut sh)
+    let wide = sh.measure_text("0000000000", 100.0, CODE, "") / 1000.0
+    if wide > 0.2 { a.ratio = wide }
+    a.w = w_pt
+    a.h = h_pt
+    let w = ui.Scene.new<Msg>(w_pt, h_pt)
+    w.prefer(.Instant)
+    for _i in 0..3u64 {
+        a.docs[a.tab].y = a.docs[a.tab].goal
+        a.prepare()
+        w.invalidate()
+        let kind = w.step_host_with(a, mut sh, draw)
+        let _ = sh.present_offscreen(mut w, kind, false)
+    }
+    sh.screenshot(out)
+}
+
+namespace kvasir.shots
+
+/// Arguments: folder for the images, then three files to open.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() < 4 { return 2 }
+    let dir = args[0].clone()
+    let ok = true
+    provide { ui.WindowHost } {
+        let a = kvasir.App.new()
+        for i in 1..args.len() { a.open(args[i]) }
+        a.note = ""
+        a.show(0)
+        ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/env.png") && ok
+        a.mask = true
+        ok = kvasir.shot(mut a, 460.0, 640.0, "$dir/small.png") && ok
+        a.mask = false
+        a.show(1)
+        a.docs[1].buf.go(kvasir.Pos { line: 24, col: 14 }, false)
+        ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/code.png") && ok
+        a.run(.Replace)
+        for c in ["c", "o", "n", "s", "t"] { a.update(.Text { text: c.clone() }) }
+        ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/find.png") && ok
+        a.update(.Key { key: .Escape, mods: ui.Mods {} })
+        a.run(.Palette)
+        a.dark = false
+        ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/palette.png") && ok
+        a.update(.Key { key: .Escape, mods: ui.Mods {} })
+        a.show(2)
+        ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/light.png") && ok
+        a.dark = true
+        a.update(.Text { text: " " })
+        a.close(2)
+        ok = kvasir.shot(mut a, 760.0, 560.0, "$dir/ask.png") && ok
+    }
+    if ok { 0 } else { 1 }
+}

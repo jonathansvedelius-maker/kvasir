@@ -1,0 +1,366 @@
+/// Text model: lines, positions, edits and grouped undo.
+namespace kvasir
+
+/// A caret position. `col` is a byte offset inside the line and always sits on a character edge.
+@derive(Copy, Eq, Show)
+pub struct Pos { pub line: u64 = 0, pub col: u64 = 0 }
+
+pub fn Pos.before(a: Pos, b: Pos) -> bool { a.line < b.line || (a.line == b.line && a.col < b.col) }
+
+/// One replacement, stored so that it can be played in both directions.
+pub struct Change {
+    at: Pos
+    removed: str
+    inserted: str
+    caret: Pos
+    anchor: Pos
+    group: u64
+}
+
+pub struct Buffer {
+    lines: Vec<str>
+    caret: Pos = Pos {}
+    anchor: Pos = Pos {}
+    /// Column the caret tries to keep while moving up and down.
+    want: u64 = 0
+    undo: Vec<Change> = []
+    redo: Vec<Change> = []
+    group: u64 = 0
+    /// Joins consecutive typing into one undo step.
+    typing: bool = false
+    /// Counts every change. Never goes back.
+    rev: u64 = 0
+    /// First line whose highlighting may be out of date.
+    dirty_from: u64 = 0
+}
+
+pub fn split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes: [u8] = text
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '\n' {
+            out.push(text[from..i].clone())
+            from = i + 1
+        }
+    }
+    out.push(text[from..].clone())
+    out
+}
+
+pub fn Buffer.from_text(text: str) -> Buffer { Buffer { lines: split_lines(text) } }
+
+pub fn join_lines(lines: Vec<str>) -> str {
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 { out.push("\n") }
+        out.push(lines[i])
+    }
+    out
+}
+
+pub fn Buffer.text(b: Buffer) -> str { join_lines(b.lines) }
+
+pub fn Buffer.end(b: Buffer) -> Pos {
+    let last = b.lines.len() - 1
+    Pos { line: last, col: b.lines[last].len() }
+}
+
+/// Pulls a position into the text and down to a character edge.
+pub fn Buffer.clamp(b: Buffer, p: Pos) -> Pos {
+    if p.line >= b.lines.len() { return b.end() }
+    let n = b.lines[p.line].len()
+    if p.col >= n { return Pos { line: p.line, col: n } }
+    Pos { line: p.line, col: b.lines[p.line].floor_char_boundary(p.col) }
+}
+
+pub fn Buffer.sel(b: Buffer) -> (Pos, Pos) {
+    if b.anchor.before(b.caret) { (b.anchor, b.caret) } else { (b.caret, b.anchor) }
+}
+
+pub fn Buffer.has_sel(b: Buffer) -> bool { b.anchor != b.caret }
+
+pub fn Buffer.slice(b: Buffer, from: Pos, to: Pos) -> str {
+    if from.line == to.line { return b.lines[from.line][from.col..to.col].clone() }
+    let out = b.lines[from.line][from.col..].clone()
+    for i in from.line + 1..to.line {
+        out.push("\n")
+        out.push(b.lines[i])
+    }
+    out.push("\n")
+    out.push(b.lines[to.line][..to.col])
+    out
+}
+
+/// Replaces `from..to` without touching history. Returns the end of the inserted text.
+priv fn Buffer.splice(mut b: Buffer, from: Pos, to: Pos, text: str) -> Pos {
+    let parts = split_lines(text)
+    let n = parts.len()
+    let tail = b.lines[to.line][to.col..].clone()
+    let end = Pos { line: from.line + n - 1, col: if n == 1 { from.col + parts[0].len() } else { parts[n - 1].len() } }
+    let head = b.lines[from.line][..from.col].clone()
+    if n == 1 && from.line == to.line {
+        head.push(text)
+        head.push(tail)
+        b.lines[from.line] = move head
+    } else {
+        let next: Vec<str> = Vec.with_capacity<str>(b.lines.len() + n)
+        let i: u64 = 0
+        let old = std.mem.replace(mut b.lines, Vec.new<str>())
+        for line in move old {
+            if i < from.line || i > to.line {
+                next.push(move line)
+            } else if i == from.line {
+                for k in 0..n {
+                    let s = if k == 0 { head.clone() } else { "" }
+                    s.push(parts[k])
+                    if k == n - 1 { s.push(tail) }
+                    next.push(move s)
+                }
+            }
+            i += 1
+        }
+        b.lines = move next
+    }
+    b.rev += 1
+    if from.line < b.dirty_from { b.dirty_from = from.line }
+    end
+}
+
+/// Starts a new undo step.
+pub fn Buffer.step(mut b: Buffer) {
+    b.group += 1
+    b.typing = false
+}
+
+/// The single way text changes: records history and moves the caret to the end of the new text.
+pub fn Buffer.replace(mut b: Buffer, from: Pos, to: Pos, text: str) {
+    let removed = b.slice(from, to)
+    if removed == text { return }
+    let change = Change { at: from, removed: move removed, inserted: text.clone(), caret: b.caret, anchor: b.anchor, group: b.group }
+    let end = b.splice(from, to, text)
+    b.undo.push(move change)
+    b.redo.clear()
+    b.caret = end
+    b.anchor = end
+    b.want = b.visual(end)
+}
+
+pub fn Buffer.insert(mut b: Buffer, text: str) {
+    let (from, to) = b.sel()
+    b.replace(from, to, text)
+}
+
+/// Typing: consecutive characters undo together, a space or a line break starts a new step.
+pub fn Buffer.type_text(mut b: Buffer, text: str) {
+    if !b.typing || b.has_sel() || text == " " || text.contains("\n") { b.step() }
+    b.insert(text)
+    b.typing = true
+}
+
+fn advance(p: Pos, text: str) -> Pos {
+    let parts = split_lines(text)
+    let n = parts.len()
+    Pos { line: p.line + n - 1, col: if n == 1 { p.col + text.len() } else { parts[n - 1].len() } }
+}
+
+pub fn Buffer.undo_step(mut b: Buffer) -> bool {
+    if b.undo.is_empty() { return false }
+    let g = b.undo[b.undo.len() - 1].group
+    while !b.undo.is_empty() && b.undo[b.undo.len() - 1].group == g {
+        let .Some(c) = (try b.undo.pop()).ok() else { break }
+        let end = advance(c.at, c.inserted)
+        let _ = b.splice(c.at, end, c.removed)
+        b.caret = c.caret
+        b.anchor = c.anchor
+        b.redo.push(move c)
+    }
+    b.step()
+    b.want = b.visual(b.caret)
+    true
+}
+
+pub fn Buffer.redo_step(mut b: Buffer) -> bool {
+    if b.redo.is_empty() { return false }
+    let g = b.redo[b.redo.len() - 1].group
+    while !b.redo.is_empty() && b.redo[b.redo.len() - 1].group == g {
+        let .Some(c) = (try b.redo.pop()).ok() else { break }
+        let end = advance(c.at, c.removed)
+        let to = b.splice(c.at, end, c.inserted)
+        b.caret = to
+        b.anchor = to
+        b.undo.push(move c)
+    }
+    b.step()
+    b.want = b.visual(b.caret)
+    true
+}
+
+pub const TAB: u64 = 4
+
+/// Screen columns taken by the character at `at`, and its length in bytes.
+pub fn cell(line: str, at: u64, col: u64) -> (u64, u64) {
+    let c = line.byte(at)
+    if c == '\t' { return (TAB - col % TAB, 1) }
+    if c < 128 { return (1, 1) }
+    let d = std.text.decode_char(line, at)
+    (ui.tokens.scalar_width(d.c), d.len)
+}
+
+/// Screen column of a byte offset.
+pub fn visual_col(line: str, col: u64) -> u64 {
+    let i: u64 = 0
+    let x: u64 = 0
+    while i < col && i < line.len() {
+        let (w, n) = cell(line, i, x)
+        x += w
+        i += n
+    }
+    x
+}
+
+/// Byte offset closest to a screen column.
+pub fn byte_col(line: str, x: f32) -> u64 {
+    let i: u64 = 0
+    let at: u64 = 0
+    while i < line.len() {
+        let (w, n) = cell(line, i, at)
+        if x < at.to_f32() + w.to_f32() * 0.5 { return i }
+        at += w
+        i += n
+    }
+    line.len()
+}
+
+pub fn Buffer.visual(b: Buffer, p: Pos) -> u64 { visual_col(b.lines[p.line], p.col) }
+
+pub fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128
+}
+
+pub fn Buffer.left(b: Buffer, p: Pos) -> Pos {
+    if p.col > 0 { return Pos { line: p.line, col: b.lines[p.line].floor_char_boundary(p.col - 1) } }
+    if p.line == 0 { return p }
+    Pos { line: p.line - 1, col: b.lines[p.line - 1].len() }
+}
+
+pub fn Buffer.right(b: Buffer, p: Pos) -> Pos {
+    let line = b.lines[p.line].clone()
+    if p.col < line.len() {
+        let (_, n) = cell(line, p.col, 0)
+        return Pos { line: p.line, col: p.col + n }
+    }
+    if p.line + 1 >= b.lines.len() { return p }
+    Pos { line: p.line + 1, col: 0 }
+}
+
+pub fn Buffer.word_left(b: Buffer, p: Pos) -> Pos {
+    if p.col == 0 { return b.left(p) }
+    let s: [u8] = b.lines[p.line]
+    let i = p.col
+    while i > 0 && (s[i - 1] == ' ' || s[i - 1] == '\t') { i -= 1 }
+    if i > 0 {
+        let word = is_word(s[i - 1])
+        while i > 0 && s[i - 1] != ' ' && s[i - 1] != '\t' && is_word(s[i - 1]) == word { i -= 1 }
+    }
+    Pos { line: p.line, col: i }
+}
+
+pub fn Buffer.word_right(b: Buffer, p: Pos) -> Pos {
+    let s: [u8] = b.lines[p.line]
+    if p.col >= s.len() { return b.right(p) }
+    let i = p.col
+    let word = is_word(s[i])
+    while i < s.len() && s[i] != ' ' && s[i] != '\t' && is_word(s[i]) == word { i += 1 }
+    while i < s.len() && (s[i] == ' ' || s[i] == '\t') { i += 1 }
+    Pos { line: p.line, col: i }
+}
+
+/// The word touching `p`, or an empty range.
+pub fn Buffer.word_at(b: Buffer, p: Pos) -> (Pos, Pos) {
+    let s: [u8] = b.lines[p.line]
+    let lo = p.col
+    let hi = p.col
+    while lo > 0 && is_word(s[lo - 1]) { lo -= 1 }
+    while hi < s.len() && is_word(s[hi]) { hi += 1 }
+    (Pos { line: p.line, col: lo }, Pos { line: p.line, col: hi })
+}
+
+pub fn indent_len(line: str) -> u64 {
+    let s: [u8] = line
+    let i: u64 = 0
+    while i < s.len() && (s[i] == ' ' || s[i] == '\t') { i += 1 }
+    i
+}
+
+/// Lines covered by the selection. A selection that ends at column 0 leaves that line out.
+pub fn Buffer.sel_lines(b: Buffer) -> (u64, u64) {
+    let (from, to) = b.sel()
+    if to.line > from.line && to.col == 0 { (from.line, to.line - 1) } else { (from.line, to.line) }
+}
+
+/// Replaces whole lines `a..=z` and keeps them selected when `keep` is set.
+pub fn Buffer.replace_lines(mut b: Buffer, a: u64, z: u64, text: str, keep: bool) {
+    b.step()
+    let from = Pos { line: a, col: 0 }
+    b.replace(from, Pos { line: z, col: b.lines[z].len() }, text)
+    if keep { b.anchor = from }
+    b.step()
+}
+
+/// Finds the bracket that matches the one next to the caret.
+pub fn Buffer.match_bracket(b: Buffer) -> Option<(Pos, Pos)> {
+    let p = b.caret
+    let s: [u8] = b.lines[p.line]
+    let open: [u8; 3] = b"([{"
+    let close: [u8; 3] = b")]}"
+    for back in 0..2u64 {
+        if p.col < back || p.col - back >= s.len() { continue }
+        let at = p.col - back
+        for k in 0..3u64 {
+            if s[at] == open[k] { return b.scan_fwd(Pos { line: p.line, col: at }, open[k], close[k]) }
+            if s[at] == close[k] { return b.scan_back(Pos { line: p.line, col: at }, open[k], close[k]) }
+        }
+    }
+    .None
+}
+
+priv const SCAN_LINES: u64 = 2000
+
+priv fn Buffer.scan_fwd(b: Buffer, from: Pos, open: u8, close: u8) -> Option<(Pos, Pos)> {
+    let depth: u64 = 0
+    let line = from.line
+    while line < b.lines.len() && line < from.line + SCAN_LINES {
+        let s: [u8] = b.lines[line]
+        let i = if line == from.line { from.col } else { 0 }
+        while i < s.len() {
+            if s[i] == open { depth += 1 }
+            if s[i] == close {
+                depth -= 1
+                if depth == 0 { return .Some((from, Pos { line, col: i })) }
+            }
+            i += 1
+        }
+        line += 1
+    }
+    .None
+}
+
+priv fn Buffer.scan_back(b: Buffer, from: Pos, open: u8, close: u8) -> Option<(Pos, Pos)> {
+    let depth: u64 = 0
+    let line = from.line
+    loop {
+        let s: [u8] = b.lines[line]
+        let i = if line == from.line { from.col + 1 } else { s.len() }
+        while i > 0 {
+            i -= 1
+            if s[i] == close { depth += 1 }
+            if s[i] == open {
+                depth -= 1
+                if depth == 0 { return .Some((Pos { line, col: i }, from)) }
+            }
+        }
+        if line == 0 || from.line - line >= SCAN_LINES { return .None }
+        line -= 1
+    }
+}

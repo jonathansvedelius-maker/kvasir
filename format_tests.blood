@@ -1,0 +1,54 @@
+namespace kvasir
+
+fn fmt_ok(name: str, text: str) -> str {
+    match format(detect(name, ""), text) { .Ok(s) => s, .Err(e) => "ERR $e" }
+}
+
+test "json is formatted and broken json is left alone" {
+    assert fmt_ok("a.json", "{\"b\":1,\"a\":[1,2]}\n").contains("\"b\": 1")
+    assert fmt_ok("a.json", "{\"n\":12345678901234567890.10}").contains("12345678901234567890.10")
+    assert format(JSON, "{\"a\":") is .Err(_)
+    // Comments are kept, so the file is only indented.
+    assert fmt_ok("a.jsonc", "{\n// note\n\"a\": 1\n}") == "{\n    // note\n    \"a\": 1\n}"
+}
+
+test "brackets set the indentation" {
+    assert fmt_ok("a.ts", "f(() => {\nif (x) {\ny()\n} else {\nz()\n}\n})") == "f(() => {\n    if (x) {\n        y()\n    } else {\n        z()\n    }\n})"
+    assert fmt_ok("a.cs", "switch (a) {\ncase 1:\nb();\ndefault:\nc();\n}\nd();") == "switch (a) {\n    case 1:\n        b();\n    default:\n        c();\n}\nd();"
+    // Brackets in strings and comments do not count, and template text keeps its spaces.
+    assert fmt_ok("a.ts", "a(\"{\") // {\nb()") == "a(\"{\") // {\nb()"
+    assert fmt_ok("a.ts", "let a = `\n  x  \n`\nb()") == "let a = `\n  x  \n`\nb()"
+    assert fmt_ok("a.css", ".a {\ncolor: red;\n}") == ".a {\n    color: red;\n}"
+}
+
+test "formatting twice changes nothing more" {
+    let samples = [
+        ("a.ts", "class A {\n  b = [\n 1,\n2\n]\n    c() {\n return x\n.y()\n .z()\n}\n}\n"),
+        ("a.rs", "fn main() {\nlet x =\n5;\nmatch x {\n1 => {}\n_ => { y(\n2) }\n}\n}"),
+        ("a.css", "@media x {\n.a {\nb: c\n}\n}"),
+        ("a.json", "[1,{\"a\":null}]"),
+    ]
+    for s in samples {
+        let once = fmt_ok(s.0, s.1)
+        assert fmt_ok(s.0, once) == once
+    }
+}
+
+test "env formatting keeps values" {
+    assert fmt_ok(".env", "  A = 1  \n# c \nB=\" x \"\nexport C = d # e") == "A=1\n# c\nB=\" x \"\nexport C=d # e"
+    let long = "K=\"-----BEGIN\n  a = b  \n-----END\""
+    assert fmt_ok(".env", long) == long
+}
+
+test "env mistakes are found" {
+    let found = env_issues(split_lines("A=1\nB\nA=2\nC =3\nD=a b\nE=\"a b\"\n1X=2\nF='open\nG=1"))
+    let lines = [i.line for i in found]
+    assert lines == [1, 2, 3, 4, 6, 7]
+    assert found[1].text == "A is already set on line 1"
+    assert env_issues(split_lines("# ok\n\nexport A=1\nB=\"x\ny=z\"\nC='a b' # c")).is_empty()
+}
+
+test "text formats without a formatter say so" {
+    assert format(6, "a  \n") is .Err(_)
+    assert fmt_ok("a.py", "a  \n\tb \n") == "a\n\tb\n"
+}

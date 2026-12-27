@@ -1,0 +1,69 @@
+namespace kvasir
+
+fn tones(l: u64, text: str) -> str {
+    let st = LineState.start(lang(l))
+    let spans: Vec<syntax.Span> = []
+    let out = ""
+    for line in split_lines(text) {
+        lex(lang(l), mut st, line, mut spans)
+        for s in spans {
+            if s.tone is .Space { continue }
+            let tone = "${s.tone}".replace("Tone.", "")
+            out.push("${line[s.start..s.end]}:$tone ")
+        }
+    }
+    out
+}
+
+test "files get their language" {
+    assert lang(detect("C:\\app\\.env", "")).name == ".env"
+    for n in [".env.local", ".env.production", "prod.env", ".ENV", ".envrc", ".dev.vars"] { assert detect(n, "") == ENV }
+    assert detect("environment.ts", "") == 13
+    assert lang(detect("a/Dockerfile", "")).name == "Dockerfile"
+    assert lang(detect("package.json", "")).name == "JSON"
+    assert lang(detect("x.CS", "")).name == "C#"
+    assert lang(detect("run", "#!/usr/bin/env python3")).name == "Python"
+    assert detect("notes", "hi") == PLAIN
+    assert lang(LANGS - 1).name == "Makefile"
+}
+
+test "env lines are coloured" {
+    assert tones(ENV, "# hi") == "# hi:Comment "
+    assert tones(ENV, "export A=1 # n") == "export:Keyword A:Property =:Operator 1:Number # n:Comment "
+    assert tones(ENV, "URL=\"x$${HOST}/y\"") == "URL:Property =:Operator \"x:StringLit $${HOST}:Variable /y\":StringLit "
+    assert tones(ENV, "P='a$$b'") == "P:Property =:Operator 'a$$b':StringLit "
+    assert tones(ENV, "K=\"one\ntwo\"\nB=true") == "K:Property =:Operator \"one:StringLit two\":StringLit B:Property =:Operator true:Constant "
+    assert tones(ENV, "C=a#b") == "C:Property =:Operator a#b:StringLit "
+}
+
+test "other languages are coloured" {
+    assert tones(25, "public Foo Bar() // x") == "public:Keyword Foo:Type Bar:Function (:Punctuation ):Punctuation // x:Comment "
+    assert tones(25, "/* a\nb */ if") == "/* a:Comment b */:Comment if:Keyword "
+    assert tones(9, ".a { color: #fff; }") == ".a:Type {:Punctuation color:Property ::Operator #fff:Number ;:Punctuation }:Punctuation "
+    assert tones(7, "<p id=\"x\">hi</p>") == "<:Punctuation p:Keyword id:Property =:Operator \"x\":StringLit >:Punctuation hi:Plain </:Punctuation p:Keyword >:Punctuation "
+    assert tones(JSON, "{\"a\": \"b\", // c").starts_with("{:Punctuation \"a\":Property ::Operator \"b\":StringLit ,:Punctuation // c:Comment")
+    assert tones(7, "<script>\nlet a = 1\n</script>").contains("let:Keyword")
+    assert tones(7, "<style>\n.a {\ncolor: red\n}</style><b>").contains("color:Property")
+    assert tones(6, "```js\nlet a\n```\n# T").contains("let:Keyword")
+    assert tones(30, "Get-Item $$x -Force").starts_with("Get-Item:Function $$x:Variable -Force:Parameter")
+}
+
+/// Whatever the text, spans must be in order, inside the line and on character edges.
+test "every lexer covers any line safely" (seed: u64, mut t: std.Tape) {
+    let bits = ["\"", "'", "`", "<", ">", "/*", "*/", "//", "#", "$$", "{", "}", "å", "漢", " ", "\\", "=", "<!--", "-->", "</script", "<style>", "a", "9", "*", "[", "](", "--", ":", "%", "&", "@"]
+    for l in 0..LANGS {
+        let st = LineState.start(lang(l))
+        let spans: Vec<syntax.Span> = []
+        for _ in 0..3u64 {
+            let line = ""
+            for _ in 0..t.pick(9) { line.push(bits[t.pick(bits.len())]) }
+            lex(lang(l), mut st, line, mut spans)
+            let at: u64 = 0
+            for s in spans {
+                assert s.start >= at && s.end > s.start && s.end <= line.len()
+                assert line.is_char_boundary(s.start) && line.is_char_boundary(s.end)
+                at = s.end
+            }
+        }
+    }
+}

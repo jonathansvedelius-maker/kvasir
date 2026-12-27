@@ -1,0 +1,79 @@
+<img src="assets/kvasir.png" alt="" width="96">
+
+# Kvasir
+
+A code editor for Windows and Mac, written in [Blood](https://github.com/anomalyco/blood). It opens `.env` files directly, colours 34 file formats and keeps the encoding and line endings of every file you save.
+
+![A .env file in Kvasir, with three problems marked](assets/screenshot.png)
+
+## Install
+
+Download the latest version from [Releases](https://github.com/jonathansvedelius-maker/kvasir/releases/latest).
+
+**Windows 10 and 11.** Run the `setup.exe` file. It needs no administrator rights. The app is not signed, so Windows may warn you. Choose **More info**, then **Run anyway**.
+
+**Mac with Apple Silicon, macOS 15 or later.** Open the `.dmg` file and drag Kvasir to Applications. The app is not signed by a registered Apple developer, so macOS stops it the first time. Open **System Settings > Privacy & Security** and choose **Open Anyway**.
+
+This is an early version, and Blood is itself a pre-release. Keep backups of important files.
+
+## .env files
+
+- Recognises `.env`, `.env.local`, `.env.production` and similar names.
+- Marks duplicate keys, spaces around `=`, and values with spaces that lack quotes. F8 goes to the next problem.
+- Hides the values when you want to, for example when you share your screen.
+
+On Windows, the installer can link `.env` files to Kvasir. On a Mac, right-click the file and choose **Open With**.
+
+## Formatting
+
+Undo takes a format back in one step.
+
+- JSON is laid out again.
+- `.env` files are cleaned up.
+- CSS, SCSS, JavaScript, TypeScript, Rust, Blood, C, C++, C#, Java, Go, Swift and Kotlin get new indentation from their brackets. Line breaks stay where they are.
+- Markdown and Diff have no formatter. In all other formats only spaces at the end of lines are removed.
+
+## Shortcuts
+
+| Action | Windows | Mac |
+|---|---|---|
+| All commands | F1 or Ctrl+Shift+P | F1 or ⇧⌘P |
+| Open, save, save as | Ctrl+O, Ctrl+S, Ctrl+Shift+S | ⌘O, ⌘S, ⇧⌘S |
+| New tab, close tab | Ctrl+N, Ctrl+W | ⌘N, ⌘W |
+| Open the last closed tab again | Ctrl+Shift+T | ⇧⌘T |
+| Next tab, tab by number | Ctrl+Tab, Ctrl+1 to 9 | ⌃Tab, ⌘1 to 9 |
+| Find, replace | Ctrl+F, Ctrl+H | ⌘F, ⌥⌘F |
+| Next match, previous match | F3, Shift+F3 | ⌘G, ⇧⌘G |
+| Find the word at the caret | Ctrl+F3 | ⌘E |
+| Go to line | Ctrl+G | ⌃G |
+| Go to the matching bracket | Ctrl+B | ⌘B |
+| Format file | Alt+Shift+F | ⇧⌘F |
+| Comment on or off | Ctrl+Q or Ctrl+/ | ⌘/ |
+| Duplicate line, delete line | Ctrl+D, Ctrl+L | ⌘D, ⇧⌘K |
+| Move line up or down | Alt+Up or Down | ⌥↑ or ⌥↓ |
+| Join lines | Ctrl+J | ⌘J |
+| New line below, above | Ctrl+Enter, Ctrl+Shift+Enter | ⌘↩, ⇧⌘↩ |
+| Delete to line start | Ctrl+Shift+Backspace | ⌘⌫ |
+| Lower case, upper case | Ctrl+U, Ctrl+Shift+U | ⌘U, ⇧⌘U |
+| Hide or show `.env` values | Alt+H | ⇧⌘H |
+| Text size | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | ⌘+, ⌘-, ⌘0 |
+
+## Limits
+
+- No word wrap, multiple cursors, bookmarks, plugins or restored sessions.
+- On Windows, each start opens its own window. You can drop files on the window.
+- On a Mac, drop files on the Dock icon.
+- Files over 64 MB and binary files are refused.
+- Screen readers get little information about the text area.
+
+## Build and test
+
+Needs Blood 0.0.25.
+
+    blood check
+    blood lint
+    blood test
+    blood build kvasir.main --release -o kvasir.exe
+    python e2e.py kvasir.exe
+
+`e2e.py` starts the real Windows program with made-up files in a temporary folder. `packaging/e2e_mac.sh` does the same on a Mac. GitHub runs all of it and builds the installers, see `.github/workflows/build.yml`.

@@ -1,0 +1,62 @@
+/// Colours for the dark and the light theme.
+namespace kvasir
+
+pub struct Look {
+    bg: u32, bar: u32, raised: u32, line: u32, row: u32
+    text: u32, soft: u32, faint: u32, accent: u32, select: u32, warn: u32
+    keyword: u32, string: u32, number: u32, kind: u32, function: u32, property: u32
+    comment: u32, sign: u32, variable: u32, added: u32, removed: u32
+}
+
+pub fn look(dark: bool) -> Look {
+    if dark {
+        Look {
+            bg: 0x141216, bar: 0x0E0D10, raised: 0x211E24, line: 0x2C2830, row: 0x1B181E
+            text: 0xE9E4E0, soft: 0xA69DA6, faint: 0x6B636D, accent: 0xE5484D, select: 0x4A2A33, warn: 0xE9A23B
+            keyword: 0xFF7B7F, string: 0xA9CF8E, number: 0xF0AD6D, kind: 0x7CCBD0, function: 0xF0CE7E, property: 0x92BDF0
+            comment: 0x867D89, sign: 0xAAA1AB, variable: 0xD7A6E6, added: 0x7FCB8B, removed: 0xFF7B7F
+        }
+    } else {
+        Look {
+            bg: 0xFCFAF8, bar: 0xF1EDEA, raised: 0xFFFFFF, line: 0xE2DBD7, row: 0xF5F1EE
+            text: 0x231F24, soft: 0x645B64, faint: 0x9A9099, accent: 0xC92A34, select: 0xF6D3D3, warn: 0xA86400
+            keyword: 0xBE1E2D, string: 0x3E7220, number: 0x9A5200, kind: 0x0B6E78, function: 0x7D5A00, property: 0x1F5FAF
+            comment: 0x756B75, sign: 0x5F5660, variable: 0x8437A0, added: 0x2B7A3C, removed: 0xBE1E2D
+        }
+    }
+}
+
+pub fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+pub fn rgba(c: u32, a: f32) -> ui.Color { ui.Color.from_rgb(c, a) }
+
+pub fn Look.tone(l: Look, t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword => l.keyword
+        .StringLit => l.string
+        .Comment => l.comment
+        .Number | .Constant => l.number
+        .Type => l.kind
+        .Function => l.function
+        .Property => l.property
+        .Parameter | .Variable => l.variable
+        .Operator | .Punctuation => l.sign
+        .Addition => l.added
+        .Deletion => l.removed
+        .Info => l.kind
+        _ => l.text
+    }
+}
+
+/// The dot that marks a language in its tab.
+pub fn lang_color(l: Look, ix: u64) -> u32 {
+    match lang(ix).kind {
+        .Env => l.warn
+        .Plain => l.faint
+        .Markdown => l.property
+        .Html => l.number
+        .Css => l.variable
+        .Ini => l.sign
+        .Table => l.string
+        .Syntax => l.kind
+    }
+}

@@ -1,0 +1,187 @@
+/// Bytes to text and back. A file is written in the encoding and with the line endings it came with.
+namespace kvasir
+
+@derive(Copy, Eq, Show)
+pub enum Encoding { Utf8, Utf8Bom, Utf16Le, Utf16Be, Win1252 }
+
+pub fn Encoding.label(e: Encoding) -> str {
+    match e {
+        .Utf8 => "UTF-8"
+        .Utf8Bom => "UTF-8 BOM"
+        .Utf16Le => "UTF-16 LE"
+        .Utf16Be => "UTF-16 BE"
+        .Win1252 => "Windows-1252"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Eol { Lf, Crlf }
+
+pub fn Eol.label(e: Eol) -> str { match e { .Lf => "LF", .Crlf => "CRLF" } }
+
+pub struct Decoded {
+    text: str
+    encoding: Encoding
+    eol: Eol
+    /// Both kinds of line ending were present. Saving makes them all the same.
+    mixed: bool = false
+    /// NUL bytes: not a text file.
+    binary: bool = false
+}
+
+/// Windows-1252 code points for 0x80..=0x9F. Zero marks the five unassigned bytes.
+priv const CP1252: [u32; 32] = [
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+    0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+]
+
+priv fn push_scalar(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xC0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xE0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+priv fn from_utf16(raw: [u8], big: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 2
+    while i + 1 < raw.len() {
+        let a = raw[i].to_u32()
+        let z = raw[i + 1].to_u32()
+        let u = if big { (a << 8) | z } else { (z << 8) | a }
+        i += 2
+        if u >= 0xD800 && u < 0xDC00 && i + 1 < raw.len() {
+            let c = raw[i].to_u32()
+            let d = raw[i + 1].to_u32()
+            let low = if big { (c << 8) | d } else { (d << 8) | c }
+            if low >= 0xDC00 && low < 0xE000 {
+                push_scalar(mut out, 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00))
+                i += 2
+                continue
+            }
+        }
+        push_scalar(mut out, if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u })
+    }
+    out
+}
+
+priv fn from_1252(raw: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + raw.len() / 8)
+    for x in raw {
+        let c = x.to_u32()
+        if x >= 0x80 && x < 0xA0 {
+            let m = CP1252[(x - 0x80).to_u64()]
+            push_scalar(mut out, if m == 0 { c } else { m })
+        } else { push_scalar(mut out, c) }
+    }
+    out
+}
+
+pub fn decode(raw: [u8]) -> Decoded {
+    let n = raw.len()
+    let encoding: Encoding = .Utf8
+    let body = std.bytes.Bytes.new()
+    if n >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF && std.bytes.is_valid_utf8(raw[3..]) {
+        encoding = .Utf8Bom
+        body.push_bytes(raw[3..])
+    } else if n >= 2 && n % 2 == 0 && raw[0] == 0xFF && raw[1] == 0xFE {
+        encoding = .Utf16Le
+        body = from_utf16(raw, false)
+    } else if n >= 2 && n % 2 == 0 && raw[0] == 0xFE && raw[1] == 0xFF {
+        encoding = .Utf16Be
+        body = from_utf16(raw, true)
+    } else if std.bytes.is_valid_utf8(raw) {
+        body.push_bytes(raw)
+    } else {
+        encoding = .Win1252
+        body = from_1252(raw)
+    }
+    // Only CRLF is folded. A lone CR stays in the text, so it survives a save.
+    let src = body.view_of()
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let crlf: u64 = 0
+    let lf: u64 = 0
+    let binary = false
+    let i: u64 = 0
+    while i < src.len() {
+        let c = src[i]
+        if c == 0 { binary = true }
+        if c == '\r' && i + 1 < src.len() && src[i + 1] == '\n' {
+            crlf += 1
+            out.push_byte('\n')
+            i += 2
+            continue
+        }
+        if c == '\n' { lf += 1 }
+        out.push_byte(c)
+        i += 1
+    }
+    let text = out.to_str() ?? ""
+    Decoded { text: move text, encoding, eol: if crlf > lf { .Crlf } else { .Lf }, mixed: crlf > 0 && lf > 0, binary }
+}
+
+/// Bytes to write, or the first character the encoding has no byte for.
+pub fn encode(text: str, encoding: Encoding, eol: Eol) -> Result<Vec<u8>, str> {
+    let out = std.bytes.Bytes.with_capacity(text.len() + text.len() / 16)
+    match encoding {
+        .Utf8Bom => out.push_bytes([0xEFu8, 0xBB, 0xBF])
+        .Utf16Le => out.push_bytes([0xFFu8, 0xFE])
+        .Utf16Be => out.push_bytes([0xFEu8, 0xFF])
+        _ => {}
+    }
+    if encoding is .Utf8 | .Utf8Bom {
+        let src: [u8] = text
+        for c in src {
+            if c == '\n' && eol is .Crlf { out.push_byte('\r') }
+            out.push_byte(c)
+        }
+        return .Ok(std.bytes.Bytes.into_vec(move out))
+    }
+    let big = encoding is .Utf16Be
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if d.c == 10 && eol is .Crlf { push_unit(mut out, 13, encoding) }
+        if encoding is .Win1252 {
+            let .Some(byte) = to_1252(d.c) else { return .Err(text[i..i + d.len].clone()) }
+            out.push_byte(byte)
+        } else if d.c >= 0x10000 {
+            let v = d.c - 0x10000
+            push16(mut out, 0xD800 + (v >> 10), big)
+            push16(mut out, 0xDC00 + (v & 0x3FF), big)
+        } else { push16(mut out, d.c, big) }
+        i += d.len
+    }
+    .Ok(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn push16(mut out: std.bytes.Bytes, u: u32, big: bool) {
+    let hi = (u >> 8).to_u8()
+    let lo = (u & 0xFF).to_u8()
+    out.push_byte(if big { hi } else { lo })
+    out.push_byte(if big { lo } else { hi })
+}
+
+priv fn push_unit(mut out: std.bytes.Bytes, u: u32, encoding: Encoding) {
+    if encoding is .Win1252 { out.push_byte(u.to_u8()) } else { push16(mut out, u, encoding is .Utf16Be) }
+}
+
+priv fn to_1252(c: u32) -> Option<u8> {
+    if c < 0x80 || (c >= 0xA0 && c <= 0xFF) { return .Some(c.to_u8()) }
+    for i in 0..32u64 {
+        let m = CP1252[i]
+        if (m != 0 && m == c) || (m == 0 && c == 0x80 + i.to_u32()) { return .Some((0x80 + i).to_u8()) }
+    }
+    .None
+}

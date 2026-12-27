@@ -1,0 +1,176 @@
+"""End-to-end check of the built program on Windows, with made-up files only.
+
+    python e2e.py path/to/kvasir.exe [folder for screenshots]
+
+Messages are posted to the test window alone. The keyboard and other windows are not used.
+"""
+import ctypes, os, struct, subprocess, sys, tempfile, time, zlib
+from ctypes import wintypes as w
+
+u, g, k = ctypes.windll.user32, ctypes.windll.gdi32, ctypes.windll.kernel32
+u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+for fn, args, res in [
+    (u.PostMessageW, [w.HWND, w.UINT, w.WPARAM, w.LPARAM], w.BOOL), (u.GetWindowDC, [w.HWND], w.HDC),
+    (g.CreateCompatibleDC, [w.HDC], w.HDC), (g.CreateCompatibleBitmap, [w.HDC, ctypes.c_int, ctypes.c_int], w.HBITMAP),
+    (g.SelectObject, [w.HDC, w.HGDIOBJ], w.HGDIOBJ), (u.PrintWindow, [w.HWND, w.HDC, w.UINT], w.BOOL),
+    (g.GetDIBits, [w.HDC, w.HBITMAP, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT], ctypes.c_int),
+    (g.DeleteObject, [w.HGDIOBJ], w.BOOL), (g.DeleteDC, [w.HDC], w.BOOL), (u.ReleaseDC, [w.HWND, w.HDC], ctypes.c_int),
+    (k.OpenProcess, [w.DWORD, w.BOOL, w.DWORD], w.HANDLE), (k.GetProcessTimes, [w.HANDLE] + [ctypes.c_void_p] * 4, w.BOOL),
+]:
+    fn.argtypes, fn.restype = args, res
+
+
+def window(pid, limit=15):
+    found = []
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def each(h, _):
+        p = w.DWORD()
+        u.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if p.value == pid and u.IsWindowVisible(h):
+            found.append(h)
+        return True
+
+    end = time.time() + limit
+    while time.time() < end:
+        u.EnumWindows(each, 0)
+        if found:
+            return found[0]
+        time.sleep(0.01)
+    raise SystemExit("FAIL: no window")
+
+
+def title(h):
+    b = ctypes.create_unicode_buffer(300)
+    u.GetWindowTextW(h, b, 300)
+    return b.value
+
+
+def until(test, what, limit=8):
+    end = time.time() + limit
+    while time.time() < end:
+        if test():
+            print("ok  ", what)
+            return
+        time.sleep(0.02)
+    raise SystemExit("FAIL: " + what)
+
+
+def shot(h, path):
+    r = w.RECT()
+    u.GetWindowRect(h, ctypes.byref(r))
+    W, H = r.right - r.left, r.bottom - r.top
+    dc = u.GetWindowDC(h)
+    mem = g.CreateCompatibleDC(dc)
+    bmp = g.CreateCompatibleBitmap(dc, W, H)
+    g.SelectObject(mem, bmp)
+    u.PrintWindow(h, mem, 2)
+    head = ctypes.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, W, -H, 1, 32, 0, 0, 0, 0, 0, 0))
+    raw = ctypes.create_string_buffer(W * H * 4)
+    g.GetDIBits(mem, bmp, 0, H, raw, head, 0)
+    g.DeleteObject(bmp), g.DeleteDC(mem), u.ReleaseDC(h, dc)
+    rows = bytearray()
+    for y in range(H):
+        line = raw.raw[y * W * 4:(y + 1) * W * 4]
+        rgb = bytearray(W * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = line[2::4], line[1::4], line[0::4]
+        rows += b"\0" + rgb
+    part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(bytes(rows), 6)) + part(b"IEND", b""))
+
+
+def cpu(pid):
+    h = k.OpenProcess(0x1000, False, pid)
+    t = [ctypes.c_ulonglong() for _ in range(4)]
+    k.GetProcessTimes(h, *[ctypes.byref(x) for x in t])
+    k.CloseHandle(h)
+    return (t[2].value + t[3].value) / 1e7
+
+
+CHAR, KEYDOWN, CLOSE = 0x102, 0x100, 0x10
+exe = os.path.abspath(sys.argv[1])
+out = sys.argv[2] if len(sys.argv) > 2 else None
+
+with tempfile.TemporaryDirectory() as d:
+    name = os.path.join(d, ".env")
+    before = "\ufeff# demo\r\nPORT=3000\r\nNAME=\"Å ä ö\"\r\n\r\nLAST=1".encode("utf-8")
+    open(name, "wb").write(before)
+
+    t0 = time.time()
+    p = subprocess.Popen([exe, name])
+    try:
+        h = window(p.pid)
+        until(lambda: title(h) == ".env - Kvasir", "the file is open right from the command line")
+        print("     ready after %.2f s" % (time.time() - t0))
+        time.sleep(0.5)
+        for c in "Ny=":
+            u.PostMessageW(h, CHAR, ord(c), 1)
+        until(lambda: title(h).startswith("•"), "typing marks the tab as unsaved")
+        assert open(name, "rb").read() == before
+        time.sleep(0.4)
+        if out:
+            shot(h, os.path.join(out, "real.png"))
+        u.PostMessageW(h, CLOSE, 0, 0)
+        time.sleep(0.6)
+        assert p.poll() is None, "FAIL: closed without asking"
+        print("ok   closing with unsaved text asks first")
+        if out:
+            shot(h, os.path.join(out, "real-ask.png"))
+        u.PostMessageW(h, KEYDOWN, 0x0D, 0x001C0001)
+        until(lambda: p.poll() is not None, "Enter saves and closes")
+        assert p.returncode == 0, p.returncode
+        want = before[:3] + b"Ny=" + before[3:]
+        got = open(name, "rb").read()
+        assert got == want, (got, want)
+        print("ok   only the typed bytes changed; BOM, CRLF and å ä ö are kept")
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+    big = os.path.join(d, "big.ts")
+    with open(big, "w", newline="\n") as f:
+        for i in range(100_000):
+            f.write("export const value%d: number = compute(%d, \"text\"); // note\n" % (i, i))
+    size = os.path.getsize(big) / 1e6
+    t0 = time.time()
+    p = subprocess.Popen([exe, big])
+    try:
+        h = window(p.pid)
+        until(lambda: title(h) == "big.ts - Kvasir", "a %.1f MB file with 100,000 lines opens" % size)
+        print("     ready after %.2f s" % (time.time() - t0))
+        time.sleep(1.5)
+        a = cpu(p.pid)
+        time.sleep(3)
+        print("     idle CPU %.1f %% of one core" % ((cpu(p.pid) - a) / 3 * 100))
+        a = cpu(p.pid)
+        for _ in range(100):
+            u.PostMessageW(h, CHAR, ord("x"), 1)
+            time.sleep(0.03)
+        until(lambda: title(h).startswith("•"), "typing works in the large file")
+        time.sleep(1)
+        assert cpu(p.pid) > 0, "FAIL: the CPU counter does not work"
+        print("     CPU since start: %.0f ms" % (cpu(p.pid) * 1000))
+        print("     100 keys cost %.0f ms of CPU each" % ((cpu(p.pid) - a) * 10))
+    finally:
+        p.kill()
+    # A file dropped on the window opens in a tab. The name has letters outside ASCII on purpose.
+    late = os.path.join(d, "släpp.json")
+    with open(late, "w") as f:
+        f.write("{}")
+    p = subprocess.Popen([exe])
+    try:
+        h = window(p.pid)
+        until(lambda: title(h) == "Untitled - Kvasir", "starting without a file gives an empty tab")
+        # DROPFILES: offset of the names, point, non-client flag, wide flag, then names ending in two zeros.
+        data = struct.pack("<IiiII", 20, 50, 50, 0, 1) + (late + "\0\0").encode("utf-16-le")
+        k.GlobalAlloc.restype = k.GlobalLock.restype = ctypes.c_void_p
+        k.GlobalLock.argtypes = k.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        mem = k.GlobalAlloc(0x2042, len(data))
+        ctypes.memmove(k.GlobalLock(mem), data, len(data))
+        k.GlobalUnlock(mem)
+        u.PostMessageW(h, 0x233, mem, 0)
+        until(lambda: title(h) == "släpp.json - Kvasir", "a file dropped on the window opens")
+    finally:
+        p.kill()
+print("PASS")

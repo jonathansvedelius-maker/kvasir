@@ -1,0 +1,122 @@
+# Tests and packages the app. A tag such as v0.1.0 also publishes a release.
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+env:
+  BLOOD: 0.0.25
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      BLOOD_CPU: x86-64
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - name: Check and test
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          blood check
+          blood lint
+          blood test
+      - name: Build
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          mkdir dist | Out-Null
+          blood build kvasir.main --release -o dist/kvasir.exe
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Copy-Item (Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll" | Select-Object -Last 1) dist
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path package.blood -Pattern 'version: "(.+)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$version" packaging\windows.iss
+      - name: Install, check the installed app, uninstall
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $setup = Get-Item dist\*-setup.exe
+          Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER" -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\Kvasir"
+          $link = (Get-Item "HKCU:\Software\Classes\Kvasir.env\shell\open\command").GetValue('')
+          if ($link -ne "`"$dir\kvasir.exe`" `"%1`"") { throw "The .env link is wrong: $link" }
+          python e2e.py "$dir\kvasir.exe" shots
+          Start-Process "$dir\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 3
+          if ((Test-Path "$dir\kvasir.exe") -or (Test-Path "HKCU:\Software\Classes\Kvasir.env")) { throw "The uninstaller left things behind" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*-setup.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-windows
+          path: shots
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check and test
+        run: |
+          blood check
+          blood lint
+          blood test
+      - name: Build
+        run: bash packaging/mac.sh "$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood)"
+      - name: Install from the disk image and check the app
+        run: |
+          hdiutil attach dist/*.dmg -mountpoint "$RUNNER_TEMP/kvasir" -nobrowse
+          cp -R "$RUNNER_TEMP/kvasir/Kvasir.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/kvasir"
+          bash packaging/e2e_mac.sh /Applications/Kvasir.app shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/*.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-mac
+          path: shots
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{windows,mac}"
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -q "version: \"${GITHUB_REF_NAME#v}\"" package.blood
+          (cd files && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "Kvasir ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md

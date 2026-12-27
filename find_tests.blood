@@ -1,0 +1,27 @@
+namespace kvasir
+
+priv fn count(text: str, q: Query) -> i64 {
+    match find_all(split_lines(text), q) { .Ok(h) => h.len().to_i64(), .Err(_) => -1 }
+}
+
+test "search options" {
+    assert count("Foo foo\nfood", Query { text: "foo" }) == 3
+    assert count("Foo foo\nfood", Query { text: "foo", case: true }) == 2
+    assert count("Foo foo\nfood", Query { text: "foo", word: true }) == 2
+    assert count("a.b axb", Query { text: "a.b" }) == 1
+    assert count("a.b axb", Query { text: "a.b", regex: true }) == 2
+    assert count("Å å", Query { text: "å" }) == 2
+    assert count("a", Query { text: "(", regex: true }) == -1
+    assert count("aaa\n\nb", Query { text: "x*", regex: true }) == 0
+    assert count("PORT=1 # [x] {y}", Query { text: "# [x] {y}" }) == 1
+}
+
+test "replace all is one undo step and expands groups" {
+    let b = Buffer.from_text("a=1\nkeep\nb=2")
+    let q = Query { text: "(\\w)=(\\d)", regex: true }
+    let .Ok(hits) = find_all(b.lines, q) else { assert false; return }
+    b.replace_hits(q, hits, "$$2:$$1\\n")
+    assert b.text() == "1:a\n\nkeep\n2:b\n"
+    assert b.undo_step()
+    assert b.text() == "a=1\nkeep\nb=2"
+}

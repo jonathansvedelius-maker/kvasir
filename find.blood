@@ -1,0 +1,120 @@
+/// Search and replace inside lines.
+namespace kvasir
+
+pub struct Query {
+    text: str = ""
+    case: bool = false
+    word: bool = false
+    regex: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Hit { line: u64, lo: u64, hi: u64 }
+
+pub const MAX_HITS: u64 = 20_000
+
+priv fn escape(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let s: [u8] = text
+    for i in 0..s.len() {
+        let c = s[i]
+        if c < 128 && !is_word(c) {
+            out.push(text[from..i])
+            if c == ' ' || c == '\t' { out.push(text[i..i + 1]) } else {
+                out.push("\\")
+                out.push(text[i..i + 1])
+            }
+            from = i + 1
+        }
+    }
+    out.push(text[from..])
+    out
+}
+
+priv fn compile(q: Query) -> Option<regex.Matcher> {
+    let body = if q.regex { q.text.clone() } else { escape(q.text) }
+    let pattern = if q.case { move body } else { "(?i)$body" }
+    (try regex.Matcher.compile(pattern, regex.CompileOptions { word: q.word })).ok()
+}
+
+priv fn next_char(s: [u8], at: u64) -> u64 {
+    let i = at + 1
+    while i < s.len() && s[i] >= 128 && s[i] < 192 { i += 1 }
+    i
+}
+
+/// Every match, top to bottom. `.Err` when the pattern cannot be read.
+pub fn find_all(lines: Vec<str>, q: Query) -> Result<Vec<Hit>, str> {
+    let out: Vec<Hit> = []
+    if q.text.is_empty() { return .Ok(move out) }
+    let .Some(m) = compile(q) else { return .Err("Not a valid pattern") }
+    let scratch = m.scratch()
+    for at in 0..lines.len() {
+        let s: [u8] = lines[at]
+        let from: u64 = 0
+        while from <= s.len() {
+            let .Some(hit) = m.find_bytes_at_scratch(s, from, mut scratch) else { break }
+            if hit.hi > hit.lo { out.push(Hit { line: at, lo: hit.lo, hi: hit.hi }) }
+            if out.len() >= MAX_HITS { return .Ok(move out) }
+            from = if hit.hi > hit.lo { hit.hi } else { next_char(s, hit.hi) }
+            if hit.hi >= s.len() { break }
+        }
+    }
+    .Ok(move out)
+}
+
+/// The text that replaces one match. With a pattern, `$$1` is a group and `\n` a line break.
+pub fn replacement(q: Query, line: str, hit: Hit, with: str) -> str {
+    if !q.regex { return with.clone() }
+    let .Some(m) = compile(q) else { return with.clone() }
+    let groups = m.captures_at(line, hit.lo)
+    let s: [u8] = with
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        let n = s[i + 1]
+        if s[i] == '$' && n >= '0' && n <= '9' {
+            out.push(with[from..i])
+            if groups is .Some(g) {
+                if g.text(line, (n - '0').to_u64()) is .Some(t) { out.push(t) }
+            }
+        } else if s[i] == '\\' && (n == 'n' || n == 't' || n == '\\') {
+            out.push(with[from..i])
+            out.push(if n == 'n' { "\n" } else if n == 't' { "\t" } else { "\\" })
+        } else {
+            i += 1
+            continue
+        }
+        i += 2
+        from = i
+    }
+    out.push(with[from..])
+    out
+}
+
+/// Replaces every hit in one undo step.
+pub fn Buffer.replace_hits(mut b: Buffer, q: Query, hits: Vec<Hit>, with: str) {
+    if hits.is_empty() { return }
+    let a = hits[0].line
+    let z = hits[hits.len() - 1].line
+    let out = ""
+    let k: u64 = 0
+    for at in a..z + 1 {
+        if at > a { out.push("\n") }
+        let line = b.lines[at].clone()
+        let from: u64 = 0
+        while k < hits.len() && hits[k].line == at {
+            out.push(line[from..hits[k].lo])
+            out.push(replacement(q, line, hits[k], with))
+            from = hits[k].hi
+            k += 1
+        }
+        out.push(line[from..])
+    }
+    let caret = b.caret
+    b.replace_lines(a, z, out, false)
+    b.caret = b.clamp(caret)
+    b.anchor = b.caret
+}

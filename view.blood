@@ -1,0 +1,520 @@
+/// Draws the app. Reads state and never changes it.
+namespace kvasir
+
+pub const CODE: u8 = 16
+
+priv fn code_font(size: f32) -> ui.Font { ui.Font { face: CODE, explicit_face: true, size_pt: size } }
+priv fn ui_font(size: f32, face: u8) -> ui.Font { ui.Font { face, explicit_face: true, size_pt: size } }
+
+/// The node that should have the keyboard. A dialog layer blocks focus below it, so it takes the keys itself.
+pub fn focus_id(a: App) -> ui.Id {
+    let root = ui.key("root")
+    if !(a.ask is .None) { return root.child("ask") }
+    match a.panel {
+        .None | .Find => root.child("main").child("edit")
+        _ => root.child("list")
+    }
+}
+
+/// Keys and text go to the app. F4 and F11 are left to Windows.
+priv fn keys(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Key { key, .. } => if key == (ui.KeyIn.F { n: 4 }) || key == (ui.KeyIn.F { n: 11 }) { .Pass } else { .Send(.Key { key, mods: e.mods }) }
+        .Text { text } => .Send(.Text { text: text.clone() })
+        _ => .Pass
+    }
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let l = look(a.dark)
+    let root = v.style(ui.Style.plain().with_bg(rgb(l.bg)))
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.col("main", ui.Box.fill()) { mut v =>
+            draw_tabs(a, l, mut v)
+            draw_editor(a, l, mut v)
+            draw_status(a, l, mut v)
+        }
+        match a.panel {
+            .None => ()
+            .Find => draw_find(a, l, mut v)
+            _ => draw_list(a, l, mut v)
+        }
+        if !(a.ask is .None) { draw_ask(a, l, mut v) }
+    }
+}
+
+// ---- Tabs
+
+priv fn short(name: str, room: f32) -> str {
+    let most = std.num.max<f32>(room / 7.0, 3.0).to_u64()
+    if name.len() <= most { return name.clone() }
+    "${name[..name.floor_char_boundary(most - 1)]}…"
+}
+
+/// Shortens a path from the front, so that the file name stays.
+priv fn tail(path: str, room: f32) -> str {
+    let most = std.num.max<f32>(room / 7.0, 3.0).to_u64()
+    if path.len() <= most { return path.clone() }
+    "…${path[path.floor_char_boundary(path.len() - most + 1)..]}"
+}
+
+priv fn icon_button(l: Look, mut v: ui.View<Msg>, key: str, icon: str, label: str, on: bool, move msg: Msg) {
+    let s = v.style(ui.Style { bg: if on { .Some(rgb(l.raised)) } else { .None }, hover_bg: .Some(rgb(l.line)), radius: 6.0, ..ui.Style.plain() })
+    v.stack(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 28.0 }, style: s, align: .Center, justify: .Center }) { mut v =>
+        v.icon("i", icon, ui.Size { w: 30.0, h: 28.0 }, ui.IconSpec { pt_size: 13.0, tint: .Color { color: rgb(if on { l.accent } else { l.soft }) } })
+        v.describe_image(label)
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+/// Room before the first tab. On a Mac the window buttons sit there.
+priv fn lights() -> f32 { if mac() { 90.0 } else { 6.0 } }
+
+priv fn draw_tabs(a: App, l: Look, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style.plain().with_bg(rgb(l.bar)))
+    let n = a.docs.len()
+    let w = std.num.max<f32>(std.num.min<f32>((a.w - 184.0 - lights()) / n.to_f32(), 210.0), 46.0)
+    v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: TABS_H }, style: bar, align: .Center, gap: 1.0, pad: ui.Insets { left: lights(), top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        for i in 0..n {
+            let on = i == a.tab
+            let s = v.style(ui.Style { bg: if on { .Some(rgb(l.bg)) } else { .None }, hover_bg: .Some(rgb(if on { l.bg } else { l.row })), radii: .Some(ui.CornerRadii { tl: 8.0, tr: 8.0, br: 0.0, bl: 0.0 }), ..ui.Style.plain() })
+            v.row_at("tab", i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TABS_H }, style: s, align: .Center }) { mut v =>
+                if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, 0.0, w - 16.0, 2.0), fill: rgb(l.accent), radius: 1.0 }) }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(13.0, TABS_H * 0.5 - 3.5, 7.0, 7.0), fill: rgb(lang_color(l, a.docs[i].lang)), radius: 3.5 })
+                let _ = v.paint_text(short(a.docs[i].name, w - 58.0), ui.PaintText { at: ui.Rect.new(28.0, TABS_H * 0.5 - 9.0, w - 54.0, 18.0), color: rgb(if on { l.text } else { l.soft }), font: ui_font(12.5, 0) })
+                v.space()
+                let x = v.style(ui.Style { hover_bg: .Some(rgb(l.line)), radius: 5.0, ..ui.Style.plain() })
+                v.stack("x", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, style: x }) { mut v =>
+                    if a.docs[i].dirty() {
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(7.0, 7.0, 8.0, 8.0), fill: rgb(l.accent), radius: 4.0 })
+                    } else {
+                        v.icon("i", "xmark", ui.Size { w: 22.0, h: 22.0 }, ui.IconSpec { pt_size: 9.0, tint: .Color { color: rgb(l.soft) } })
+                        v.describe_image("Close")
+                    }
+                }
+                v.on_click(.Close(i))
+                v.describe_click_label("Close ${a.docs[i].name}")
+                v.spacer("e", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+            }
+            v.on_click(.Tab(i))
+            v.describe_click_label(a.docs[i].name)
+        }
+        icon_button(l, mut v, "new", "plus", "New file", false, .Run(.New))
+        v.space()
+        if a.docs[a.tab].lang == ENV { icon_button(l, mut v, "mask", if a.mask { "eye.slash" } else { "eye" }, "Hide or show values", a.mask, .Run(.ToggleMask)) }
+        icon_button(l, mut v, "open", "folder", "Open file", false, .Run(.Open))
+        icon_button(l, mut v, "find", "magnifyingglass", "Find", a.panel is .Find, .Run(.Find))
+        icon_button(l, mut v, "more", "ellipsis", "All commands", a.panel is .Palette, .Run(.Palette))
+    }
+}
+
+// ---- Editor
+
+priv fn draw_editor(a: App, l: Look, mut v: ui.View<Msg>) {
+    let clip = v.style(ui.Style { clip_children: true, ..ui.Style.plain() })
+    let h = a.edit_h()
+    v.row("edit", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+        v.stack("nums", ui.Box { w: .Fixed { pt: a.gutter() }, h: .Fill, style: clip }) { mut v => draw_numbers(a, l, h, mut v) }
+        v.stack("text", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => draw_text(a, l, h, mut v) }
+        if a.map_w() > 0.0 { v.stack("map", ui.Box { w: .Fixed { pt: a.map_w() }, h: .Fill, style: clip }) { mut v => draw_map(a, l, h, mut v) } }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks } => if button is .Left { .Send(.Down { x: e.x, y: e.y, clicks, shift: e.mods.shift }) } else { .Take }
+            .Move => if a.grab is .None { .Pass } else { .Send(.Drag { x: e.x, y: e.y }) }
+            .Up { .. } | .Cancel => .Send(.Release)
+            .Wheel { dx, dy, .. } => .Send(.Wheel { dx, dy, mods: e.mods })
+            _ => keys(e)
+        }
+    }
+    v.describe(0, "Text of ${a.docs[a.tab].name}")
+}
+
+priv fn draw_numbers(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
+    let lh = a.lh()
+    let w = a.gutter()
+    let y = a.docs[a.tab].y
+    let first = (y / lh).to_u64()
+    let last = std.num.min<u64>(first + (h / lh).to_u64() + 2, a.docs[a.tab].buf.lines.len())
+    let caret = a.docs[a.tab].buf.caret.line
+    let font = ui.Font { align: .Right, ..code_font(a.font * 0.88) }
+    for i in 0..a.docs[a.tab].issues.len() {
+        let at = a.docs[a.tab].issues[i].line
+        if at >= first && at < last {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(7.0, at.to_f32() * lh - y + lh * 0.5 - 3.5, 7.0, 7.0), fill: rgb(l.warn), radius: 3.5 })
+        }
+    }
+    for i in first..last {
+        let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect.new(0.0, i.to_f32() * lh - y, w - 18.0, lh), color: rgb(if i == caret { l.text } else { l.faint }), font, pin_y: .Start })
+    }
+}
+
+priv fn draw_text(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
+    let lh = a.lh()
+    let cw = a.cw()
+    let y0 = a.docs[a.tab].y
+    let x0 = a.docs[a.tab].x
+    let w = a.text_w()
+    let first = (y0 / lh).to_u64()
+    let last = std.num.min<u64>(first + (h / lh).to_u64() + 2, a.docs[a.tab].buf.lines.len())
+    let caret = a.docs[a.tab].buf.caret
+    let (from, to) = a.docs[a.tab].buf.sel()
+    let chosen = from != to
+
+    if !chosen { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, caret.line.to_f32() * lh - y0, w, lh), fill: rgb(l.row) }) }
+
+    // Indent guides. A blank line continues the guides of the line above.
+    let unit = a.docs[a.tab].unit
+    let step = if unit == "\t" { TAB } else { unit.len() }
+    let depth: u64 = 0
+    for i in first..last {
+        let line = a.docs[a.tab].buf.lines[i]
+        let ind = indent_len(line)
+        if ind < line.len() { depth = visual_col(line, ind) }
+        let c: u64 = 0
+        while c < depth && c < 200 {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.to_f32() * cw - x0, i.to_f32() * lh - y0, 1.0, lh), fill: rgba(l.line, 0.8) })
+            c += step
+        }
+    }
+
+    // Other places with the selected word.
+    if chosen && from.line == to.line && to.col - from.col >= 2 && a.query.text.is_empty() {
+        let word = a.docs[a.tab].buf.slice(from, to)
+        if !word.trim().is_empty() {
+            for i in first..last {
+                let line = a.docs[a.tab].buf.lines[i]
+                let at: u64 = 0
+                while find_from(line, word, at) is .Some(p) {
+                    band(a, mut v, i, p, p + word.len(), rgba(l.soft, if a.dark { 0.09 } else { 0.22 }), 3.0)
+                    at = p + word.len()
+                }
+            }
+        }
+    }
+    if !a.query.text.is_empty() {
+        for hit in a.hits {
+            if hit.line >= last { break }
+            if hit.line >= first { band(a, mut v, hit.line, hit.lo, hit.hi, rgba(l.warn, if a.dark { 0.15 } else { 0.34 }), 3.0) }
+        }
+    }
+    if chosen {
+        for i in std.num.max<u64>(first, from.line)..std.num.min<u64>(last, to.line + 1) {
+            let lo: u64 = if i == from.line { from.col } else { 0 }
+            let n = a.docs[a.tab].buf.lines[i].len()
+            let hi = if i == to.line { to.col } else { n }
+            band(a, mut v, i, lo, hi, rgb(l.select), 0.0)
+            if i != to.line {
+                let end = visual_col(a.docs[a.tab].buf.lines[i], n).to_f32() * cw - x0
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(end, i.to_f32() * lh - y0, cw * 0.6, lh), fill: rgb(l.select) })
+            }
+        }
+    }
+    if a.docs[a.tab].buf.match_bracket() is .Some((p, q)) {
+        for at in [p, q] {
+            if at.line < first || at.line >= last { continue }
+            let x = visual_col(a.docs[a.tab].buf.lines[at.line], at.col).to_f32() * cw - x0
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, at.line.to_f32() * lh - y0 + 1.0, cw + 2.0, lh - 2.0), fill: rgba(l.accent, if a.dark { 0.08 } else { 0.14 }), radius: 3.0, border_w: 1.0, border_color: rgba(l.accent, 0.7) })
+        }
+    }
+    if a.caret_on() && a.panel is .None && a.ask is .None {
+        let x = a.docs[a.tab].buf.visual(caret).to_f32() * cw - x0
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, caret.line.to_f32() * lh - y0 + 2.0, 2.0, lh - 4.0), fill: rgb(l.accent), radius: 1.0 })
+    }
+
+    let hide = a.mask && a.docs[a.tab].lang == ENV
+    for i in first..last {
+        if i < a.docs[a.tab].seen_from || i - a.docs[a.tab].seen_from >= a.docs[a.tab].seen.len() { continue }
+        draw_line(a, l, mut v, i, hide, w)
+    }
+    for k in 0..a.docs[a.tab].issues.len() {
+        let i = a.docs[a.tab].issues[k].line
+        if i < first || i >= last || k > 0 && a.docs[a.tab].issues[k - 1].line == i { continue }
+        let line = a.docs[a.tab].buf.lines[i]
+        let x = (visual_col(line, line.len()).to_f32() + 3.0) * cw - x0
+        let _ = v.paint_text(a.docs[a.tab].issues[k].text, ui.PaintText { at: ui.Rect.new(x, i.to_f32() * lh - y0, 700.0, lh), color: rgba(l.warn, 0.95), font: ui_font(a.font * 0.9, 0) })
+    }
+    if a.is_blank(a.tab) {
+        let _ = v.paint_text("Start typing, or press Ctrl+O to open a file. Ctrl+Shift+P shows every command.", ui.PaintText { at: ui.Rect.new(cw, 0.0, w, lh), color: rgb(l.faint), font: ui_font(a.font * 0.95, 0) })
+    }
+    if a.map_w() == 0.0 && a.max_y() > 0.0 {
+        let whole = a.max_y() + h
+        let bar = std.num.max<f32>(h * h / whole, 28.0)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 8.0, (h - bar) * y0 / a.max_y(), 5.0, bar), fill: rgba(l.soft, if a.dark { 0.12 } else { 0.4 }), radius: 2.5 })
+    }
+}
+
+/// Fills the cells of one stretch of a line.
+priv fn band(a: App, mut v: ui.View<Msg>, line: u64, lo: u64, hi: u64, fill: ui.Color, radius: f32) {
+    let s = a.docs[a.tab].buf.lines[line]
+    let x = visual_col(s, lo).to_f32() * a.cw()
+    let z = visual_col(s, hi).to_f32() * a.cw()
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - a.docs[a.tab].x, line.to_f32() * a.lh() - a.docs[a.tab].y, z - x, a.lh()), fill, radius })
+}
+
+/// Characters drawn in one go. Keeps very long lines cheap.
+priv const RUN: u64 = 160
+
+priv fn draw_line(a: App, l: Look, mut v: ui.View<Msg>, i: u64, hide: bool, w: f32) {
+    let cw = a.cw()
+    let lh = a.lh()
+    let x0 = a.docs[a.tab].x
+    let y = i.to_f32() * lh - a.docs[a.tab].y
+    let line = a.docs[a.tab].buf.lines[i]
+    let s: [u8] = line
+    let font = code_font(a.font)
+    let col: u64 = 0
+    let row = i - a.docs[a.tab].seen_from
+    for k in 0..a.docs[a.tab].seen[row].len() {
+        let span = a.docs[a.tab].seen[row][k]
+        let color = rgb(l.tone(span.tone))
+        let secret = hide && !(span.tone is .Property || span.tone is .Operator || span.tone is .Comment || span.tone is .Keyword || span.tone is .Space)
+        let at = span.start
+        while at < span.end && at < s.len() {
+            // One run: plain cells of one width. Tabs and wide characters stand alone.
+            let start = at
+            let begin = col
+            let lone = s[at] == '\t' || s[at] > 200
+            while at < span.end && at < s.len() {
+                let odd = s[at] == '\t' || s[at] > 200
+                if odd && at > start || at - start >= RUN { break }
+                let (cells, n) = cell(line, at, col)
+                col += cells
+                at += n
+                if lone { break }
+            }
+            let x = begin.to_f32() * cw - x0
+            if x > w { return }
+            let wide = (col - begin).to_f32() * cw
+            if x + wide < 0.0 || s[start] == '\t' || span.tone is .Space { continue }
+            let mark = ui.PaintText { at: ui.Rect.new(x, y, wide + cw, lh), color, font }
+            if secret { let _ = v.paint_text("•".repeat(col - begin), mark) } else { let _ = v.paint_text(line[start..at], mark) }
+        }
+    }
+}
+
+priv fn draw_map(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, h), fill: rgb(l.line) })
+    let from = a.map_from()
+    let top = (a.docs[a.tab].y / a.lh() - from.to_f32()) * MAP_LINE
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, top, MAP_W - 1.0, h / a.lh() * MAP_LINE), fill: rgba(l.soft, if a.dark { 0.035 } else { 0.12 }) })
+    let n = std.num.min<u64>(a.map_lines(), a.docs[a.tab].seen.len())
+    for i in 0..n {
+        let line = i + a.docs[a.tab].seen_from
+        if line < from { continue }
+        let y = (line - from).to_f32() * MAP_LINE
+        let k: u64 = 0
+        let m = a.docs[a.tab].seen[i].len()
+        let drawn: u64 = 0
+        while k < m && drawn < 7 {
+            let sp = a.docs[a.tab].seen[i][k]
+            k += 1
+            if sp.tone is .Space || sp.start > 74 { continue }
+            // Neighbours of one colour are one block.
+            let end = sp.end
+            while k < m && a.docs[a.tab].seen[i][k].tone == sp.tone {
+                end = a.docs[a.tab].seen[i][k].end
+                k += 1
+            }
+            let x = 8.0 + sp.start.to_f32()
+            let z = std.num.min<f32>(8.0 + end.to_f32(), MAP_W - 4.0)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 0.5, z - x, 1.6), fill: rgba(l.tone(sp.tone), 0.55) })
+            drawn += 1
+        }
+    }
+    if !a.query.text.is_empty() {
+        let last: u64 = 1_000_000_000
+        for hit in a.hits {
+            if hit.line < from || hit.line == last { continue }
+            if hit.line >= from + a.map_lines() { break }
+            last = hit.line
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, (hit.line - from).to_f32() * MAP_LINE, MAP_W, 2.5), fill: rgba(l.warn, 0.4) })
+        }
+    }
+}
+
+// ---- Status bar
+
+priv fn chip(l: Look, mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
+    let s = v.style(ui.Style { bg: .Some(rgb(l.bar)), hover_bg: .Some(rgb(l.line)), color: .Some(rgb(l.soft)), hover_color: .Some(rgb(l.text)), radius: 4.0, font: ui_font(11.5, 0), pad: ui.Insets.xy(8.0, 3.0), ..ui.Style.plain() })
+    v.button_box(key, text, .Hug, .Fixed { pt: 21.0 }, s, move msg)
+}
+
+priv fn draw_status(a: App, l: Look, mut v: ui.View<Msg>) {
+    let t = a.tab
+    let bar = v.style(ui.Style.plain().with_bg(rgb(l.bar)))
+    v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: STATUS_H }, style: bar, align: .Center, gap: 2.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        let n = a.docs[t].issues.len()
+        let left = if !a.note.is_empty() { a.note.clone() } else if a.docs[t].path.is_empty() { "Not saved yet" } else { a.docs[t].path.clone() }
+        let color = if !a.note.is_empty() && a.note_bad { l.warn } else if !a.note.is_empty() { l.text } else { l.soft }
+        let s = v.style(ui.Style { color: .Some(rgb(color)), font: ui_font(11.5, 0), ..ui.Style.plain() })
+        let room = a.w - (if a.w < 620.0 { 250.0 } else { 470.0 })
+        v.text("left", if a.note.is_empty() { tail(left, room * 1.1) } else { short(left, room * 1.1) }, s)
+        v.describe_live_polite()
+        v.space()
+        if n > 0 { chip(l, mut v, "issues", if n == 1 { "1 problem" } else { "$n problems" }, .Run(.NextIssue)) }
+        let p = a.docs[t].buf.caret
+        chip(l, mut v, "pos", "Line ${p.line + 1}, column ${a.docs[t].buf.visual(p) + 1}", .Run(.GoTo))
+        if a.w >= 620.0 {
+            chip(l, mut v, "enc", a.docs[t].encoding.label(), .Run(.PickEncoding))
+            chip(l, mut v, "eol", a.docs[t].eol.label(), .Run(.ToggleEol))
+        }
+        chip(l, mut v, "lang", lang(a.docs[t].lang).name, .Run(.PickLang))
+    }
+}
+
+// ---- Panels
+
+priv fn draw_input(a: App, l: Look, mut v: ui.View<Msg>, key: str, second: bool, hint: str, w: ui.Sizing) {
+    let on = a.second == second && a.ask is .None
+    let s = v.style(ui.Style { bg: .Some(rgb(l.bg)), radius: 6.0, border_w: 1.0, border: .Some(rgb(if on { l.accent } else { l.line })), clip_children: true, ..ui.Style.plain() })
+    let cw = 13.0 * a.ratio
+    v.stack(key, ui.Box { w, h: .Fixed { pt: 32.0 }, style: s }) { mut v =>
+        let text = if second { a.with.lines[0].clone() } else { a.input.lines[0].clone() }
+        let (from, to) = if second { a.with.sel() } else { a.input.sel() }
+        let at = if second { a.with.caret } else { a.input.caret }
+        let shift = std.num.max<f32>(visual_col(text, at.col).to_f32() * cw - 230.0, 0.0)
+        let x = 11.0 - shift
+        if from != to {
+            let lo = visual_col(text, from.col).to_f32() * cw
+            let hi = visual_col(text, to.col).to_f32() * cw
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + lo, 6.0, hi - lo, 20.0), fill: rgb(l.select) })
+        }
+        if on && a.caret_on() { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + visual_col(text, at.col).to_f32() * cw, 7.0, 2.0, 18.0), fill: rgb(l.accent) }) }
+        if text.is_empty() {
+            let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect.new(13.0, 7.0, 400.0, 18.0), color: rgb(l.faint), font: ui_font(13.0, 0) })
+        } else {
+            let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, 7.0, 4000.0, 18.0), color: rgb(l.text), font: code_font(13.0) })
+        }
+    }
+    v.on_click(.Find(if second { 7 } else { 6 }))
+    v.describe_click_label(hint)
+}
+
+priv fn card(l: Look, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(l.raised)), radius: 11.0, border_w: 1.0, border: .Some(rgb(l.line)), pad: ui.Insets.all(10.0), shadow_blur: 34.0, shadow_dy: 12.0, shadow_alpha: 0.4, overlay: true, ..ui.Style.plain() })
+}
+
+priv fn option(l: Look, mut v: ui.View<Msg>, key: str, text: str, label: str, on: bool, move msg: Msg) {
+    let s = v.style(ui.Style { bg: .Some(rgb(if on { l.select } else { l.raised })), hover_bg: .Some(rgb(l.line)), color: .Some(rgb(if on { l.text } else { l.soft })), radius: 5.0, font: ui_font(12.0, 1), pad: ui.Insets.xy(8.0, 4.0), ..ui.Style.plain() })
+    v.button_box(key, text, .Hug, .Fixed { pt: 28.0 }, s, move msg)
+    v.describe_click_label(label)
+}
+
+priv fn draw_find(a: App, l: Look, mut v: ui.View<Msg>) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, ..ui.Style.plain() })
+    let w = std.num.min<f32>(a.w - 24.0, 520.0)
+    v.row("find", ui.Box { w: .Fill, h: .Hug, style: layer, pad: ui.Insets { left: 12.0, top: TABS_H + 8.0, right: 12.0 + a.map_w(), bottom: 0.0 } }) { mut v =>
+        v.space()
+        let c = card(l, mut v)
+        v.col("card", ui.Box { w: .Fixed { pt: std.num.min<f32>(w, a.w - 24.0 - a.map_w()) }, h: .Hug, style: c, gap: 8.0 }) { mut v =>
+            v.row("a", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                draw_input(a, l, mut v, "q", false, "Find", .Fill)
+                option(l, mut v, "case", "Aa", "Match case", a.query.case, .Find(0))
+                option(l, mut v, "word", "Word", "Whole words", a.query.word, .Find(1))
+                option(l, mut v, "re", ".*", "Pattern", a.query.regex, .Find(2))
+            }
+            if a.replacing {
+                v.row("b", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    draw_input(a, l, mut v, "r", true, "Replace with", .Fill)
+                    option(l, mut v, "one", "Replace", "Replace this match", false, .Find(4))
+                    option(l, mut v, "all", "All", "Replace all matches", false, .Find(5))
+                }
+            }
+            v.row("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                let n = a.hits.len()
+                let no = a.hit_no()
+                let text = if a.query.text.is_empty() { "Type to search" } else if a.bad_query { "This pattern is not valid" } else if n == 0 { "No matches" } else if n >= MAX_HITS { "More than $MAX_HITS matches" } else if no > 0 { "$no of $n" } else if n == 1 { "1 match" } else { "$n matches" }
+                let s = v.style(ui.Style { color: .Some(rgb(if a.bad_query { l.warn } else { l.soft })), font: ui_font(12.0, 0), ..ui.Style.plain() })
+                v.text("n", text, s)
+                v.describe_live_polite()
+                v.space()
+                option(l, mut v, "mode", if a.replacing { "Hide replace" } else { "Replace" }, "Show or hide replace", false, .Find(3))
+                icon_button(l, mut v, "up", "chevron.up", "Previous match", false, .Run(.FindPrev))
+                icon_button(l, mut v, "down", "chevron.down", "Next match", false, .Run(.FindNext))
+                icon_button(l, mut v, "x", "xmark", "Close", false, .Key { key: .Escape, mods: ui.Mods {} })
+            }
+        }
+    }
+}
+
+priv fn draw_list(a: App, l: Look, mut v: ui.View<Msg>) {
+    let layer = v.style(ui.Style { overlay: true, bg: .Some(rgba(0x000000, 0.28)), ..ui.Style.plain() })
+    let w = std.num.min<f32>(a.w - 24.0, 560.0)
+    v.col("list", ui.Box { w: .Fill, h: .Fill, style: layer, align: .Center, pad: ui.Insets { left: 0.0, top: TABS_H + 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let c = card(l, mut v)
+        v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: c, gap: 2.0 }) { mut v =>
+            let hint = match a.panel {
+                .Palette => "Type a command"
+                .Lang => "Type a language"
+                .Encoding => "Save with encoding"
+                _ => "Line number, for example 120 or 120:8"
+            }
+            draw_input(a, l, mut v, "q", false, hint, .Fill)
+            v.spacer("gap", .Fill, .Fixed { pt: 6.0 })
+            let from = a.rows_from()
+            for i in from..std.num.min<u64>(from + PANEL_ROWS, a.rows.len()) {
+                let on = i == a.pick
+                let s = v.style(ui.Style { bg: if on { .Some(rgba(l.accent, 0.2)) } else { .None }, hover_bg: .Some(rgb(l.line)), radius: 6.0, ..ui.Style.plain() })
+                v.row_at("row", i, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, style: s }) { mut v =>
+                    let _ = v.paint_text(a.rows[i].label, ui.PaintText { at: ui.Rect.new(12.0, 7.0, w - 180.0, 18.0), color: rgb(l.text), font: ui_font(13.0, 0) })
+                    let _ = v.paint_text(a.rows[i].hint, ui.PaintText { at: ui.Rect.new(w - 192.0, 7.0, 160.0, 18.0), color: rgb(l.soft), font: ui.Font { align: .Right, ..ui_font(12.0, 0) } })
+                }
+                v.on_click(.Pick(i))
+                v.describe_click_label(a.rows[i].label)
+            }
+            if a.rows.is_empty() && !(a.panel is .GoTo) {
+                let s = v.style(ui.Style { color: .Some(rgb(l.soft)), font: ui_font(13.0, 0), pad: ui.Insets.xy(12.0, 8.0), ..ui.Style.plain() })
+                v.text("none", "Nothing matches", s)
+            }
+        }
+        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+    }
+    v.on_click(.ClosePanel)
+    v.on_input { move e => keys(e) }
+}
+
+priv fn draw_ask(a: App, l: Look, mut v: ui.View<Msg>) {
+    let (title, body, yes, no) = match a.ask {
+        .Changed(t) => ("${a.docs[t].name} has changed on disk", "Another program saved this file after you opened it.", "Overwrite", "Read again")
+        .Unsaved(t) => ("Save ${a.docs[t].name}?", "Your changes are lost if you do not save them.", "Save", "Discard")
+        .None => ("", "", "", "")
+    }
+    let layer = v.style(ui.Style { overlay: true, bg: .Some(rgba(0x000000, 0.45)), ..ui.Style.plain() })
+    v.col("ask", ui.Box { w: .Fill, h: .Fill, style: layer, align: .Center, justify: .Center }) { mut v =>
+        let c = v.style(ui.Style { bg: .Some(rgb(l.raised)), radius: 13.0, border_w: 1.0, border: .Some(rgb(l.line)), pad: ui.Insets.all(22.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.45, overlay: true, ..ui.Style.plain() })
+        v.col("card", ui.Box { w: .Fixed { pt: std.num.min<f32>(a.w - 32.0, 420.0) }, h: .Hug, style: c, gap: 8.0 }) { mut v =>
+            let big = v.style(ui.Style { color: .Some(rgb(l.text)), font: ui_font(16.0, 2), ..ui.Style.plain() })
+            let small = v.style(ui.Style { color: .Some(rgb(l.soft)), font: ui_font(13.0, 0), ..ui.Style.plain() })
+            v.text("t", title, big)
+            v.describe_heading()
+            v.text("b", body, small)
+            v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
+            v.row("r", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                answer(l, mut v, "cancel", "Cancel", false, 2)
+                answer(l, mut v, "no", no, false, 1)
+                answer(l, mut v, "yes", yes, true, 0)
+            }
+        }
+    }
+    v.on_input { move e => keys(e) }
+}
+
+priv fn answer(l: Look, mut v: ui.View<Msg>, key: str, text: str, main: bool, n: u8) {
+    let s = v.style(ui.Style {
+        bg: .Some(rgb(if main { 0xC9343B } else { l.line })), hover_bg: .Some(rgb(if main { 0xB52B32 } else { l.select }))
+        color: .Some(rgb(if main { 0xFFFFFF } else { l.text })), radius: 7.0, font: ui_font(13.0, 1), pad: ui.Insets.xy(16.0, 7.0), ..ui.Style.plain()
+    })
+    v.button_box(key, text, .Hug, .Fixed { pt: 34.0 }, s, .Answer(n))
+}
+
+pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let inside = msg is .Down { .. } || msg is .Drag { .. } || msg is .Release
+    a.update(move msg)
+    a.prepare()
+    // Buttons take the keyboard when they are clicked. Give it back to the text.
+    if !inside { cmds.focus(focus_id(a)) }
+    move cmds
+}

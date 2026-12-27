@@ -1,0 +1,266 @@
+/// Every command: its name, its shortcut and the key that runs it.
+namespace kvasir
+
+@derive(Copy, Eq, Show)
+pub enum Cmd {
+    New, Open, Save, SaveAs, SaveAll, CloseTab, NextTab, PrevTab
+    Undo, Redo, Cut, Copy, Paste, SelectAll
+    Find, Replace, FindNext, FindPrev, GoTo, Palette
+    Format, Comment, Duplicate, DeleteLine, MoveUp, MoveDown, SortLines, Upper, Lower, TrimEnds
+    PickLang, PickEncoding, ToggleEol, NextIssue, ToggleMask
+    ZoomIn, ZoomOut, ZoomReset, ToggleTheme, ToggleMinimap
+    CopyPath, Reveal, Quit
+    Reopen, FindWord, GoBracket, JoinLines, LineBelow, LineAbove
+    /// Goes to a tab by its place, counted from 0. The last one also answers to 9.
+    GoTab(u64)
+}
+
+/// True on a Mac, where the Command key does what Ctrl does elsewhere.
+pub fn mac() -> bool { std.os.macos() }
+
+/// Order in the command palette.
+pub const COMMANDS: [Cmd; 46] = [
+    .Open, .Save, .SaveAs, .SaveAll, .New, .CloseTab, .Format, .Find, .Replace, .GoTo,
+    .Comment, .Duplicate, .DeleteLine, .MoveUp, .MoveDown, .SortLines, .TrimEnds, .Upper, .Lower,
+    .PickLang, .PickEncoding, .ToggleEol, .NextIssue, .ToggleMask, .ToggleTheme, .ToggleMinimap,
+    .ZoomIn, .ZoomOut, .ZoomReset, .Undo, .Redo, .Cut, .Copy, .Paste, .SelectAll,
+    .NextTab, .PrevTab, .Reopen, .FindWord, .GoBracket, .JoinLines, .LineBelow, .LineAbove, .CopyPath, .Reveal, .Quit,
+]
+
+/// Name and shortcut on Windows.
+pub fn Cmd.info(c: Cmd) -> (str, str) {
+    match c {
+        .New => ("New file", "Ctrl+N")
+        .Open => ("Open file", "Ctrl+O")
+        .Save => ("Save", "Ctrl+S")
+        .SaveAs => ("Save as", "Ctrl+Shift+S")
+        .SaveAll => ("Save all", "")
+        .CloseTab => ("Close tab", "Ctrl+W")
+        .NextTab => ("Next tab", "Ctrl+Tab")
+        .PrevTab => ("Previous tab", "Ctrl+Shift+Tab")
+        .Undo => ("Undo", "Ctrl+Z")
+        .Redo => ("Redo", "Ctrl+Y")
+        .Cut => ("Cut", "Ctrl+X")
+        .Copy => ("Copy", "Ctrl+C")
+        .Paste => ("Paste", "Ctrl+V")
+        .SelectAll => ("Select all", "Ctrl+A")
+        .Find => ("Find", "Ctrl+F")
+        .Replace => ("Replace", "Ctrl+H")
+        .FindNext => ("Find next", "F3")
+        .FindPrev => ("Find previous", "Shift+F3")
+        .GoTo => ("Go to line", "Ctrl+G")
+        .Palette => ("All commands", "Ctrl+Shift+P")
+        .Format => ("Format file", "Alt+Shift+F")
+        .Comment => ("Comment or uncomment lines", "Ctrl+Q")
+        .Duplicate => ("Duplicate line or selection", "Ctrl+D")
+        .DeleteLine => ("Delete line", "Ctrl+L")
+        .MoveUp => ("Move line up", "Ctrl+Shift+Up")
+        .MoveDown => ("Move line down", "Ctrl+Shift+Down")
+        .SortLines => ("Sort lines", "")
+        .Upper => ("Upper case", "Ctrl+Shift+U")
+        .Lower => ("Lower case", "Ctrl+U")
+        .TrimEnds => ("Remove spaces at line ends", "")
+        .PickLang => ("Change language", "")
+        .PickEncoding => ("Change encoding", "")
+        .ToggleEol => ("Switch line endings, LF or CRLF", "")
+        .NextIssue => ("Next problem", "F8")
+        .ToggleMask => ("Hide or show .env values", "Alt+H")
+        .ZoomIn => ("Larger text", "Ctrl++")
+        .ZoomOut => ("Smaller text", "Ctrl+-")
+        .ZoomReset => ("Reset text size", "Ctrl+0")
+        .ToggleTheme => ("Switch light or dark theme", "")
+        .ToggleMinimap => ("Show or hide the minimap", "")
+        .CopyPath => ("Copy file path", "")
+        .Reveal => ("Show in File Explorer", "")
+        .Quit => ("Quit", "Alt+F4")
+        .Reopen => ("Open the last closed tab again", "Ctrl+Shift+T")
+        .FindWord => ("Find the word at the caret", "Ctrl+F3")
+        .GoBracket => ("Go to the matching bracket", "Ctrl+B")
+        .JoinLines => ("Join lines", "Ctrl+J")
+        .LineBelow => ("New line below", "Ctrl+Enter")
+        .LineAbove => ("New line above", "Ctrl+Shift+Enter")
+        .GoTab(_) => ("Go to tab", "Ctrl+1 to 9")
+    }
+}
+
+/// Name and shortcut the way this system writes them.
+pub fn Cmd.shown(c: Cmd, on_mac: bool) -> (str, str) {
+    let (name, keys) = c.info()
+    if !on_mac { return (name, keys) }
+    let own = match c {
+        .Redo => "⇧⌘Z"
+        .Replace => "⌥⌘F"
+        .FindNext => "⌘G"
+        .FindPrev => "⇧⌘G"
+        .FindWord => "⌘E"
+        .GoTo => "⌃G"
+        .Format => "⇧⌘F"
+        .Comment => "⌘/"
+        .DeleteLine => "⇧⌘K"
+        .MoveUp => "⌥↑"
+        .MoveDown => "⌥↓"
+        .ToggleMask => "⇧⌘H"
+        .NextTab => "⌃Tab"
+        .PrevTab => "⌃⇧Tab"
+        .LineBelow => "⌘↩"
+        .LineAbove => "⇧⌘↩"
+        .Quit => "⌘Q"
+        _ => keys.replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+", "⌘")
+    }
+    (if c is .Reveal { "Show in Finder" } else { name }, own)
+}
+
+/// The command for a key. The shortcuts follow Notepad++ where it has one, and also take the
+/// common ones from newer editors.
+pub fn keymap(key: ui.KeyIn, m: ui.Mods) -> Option<Cmd> { if mac() { keymap_mac(key, m) } else { keymap_win(key, m) } }
+
+/// Shortcuts that are the same with Ctrl on Windows and Command on a Mac.
+priv fn shared(c: u8, shift: bool) -> Option<Cmd> {
+    if c == '+' || c == '=' { return .Some(.ZoomIn) }
+    if c == '-' || c == '_' { return .Some(.ZoomOut) }
+    // On many keyboards, the Swedish one among them, the slash is Shift+7.
+    if c == '/' || c == '\'' || (shift && c == '7') { return .Some(.Comment) }
+    if shift {
+        return match c {
+            's' => .Some(.SaveAs)
+            'p' => .Some(.Palette)
+            'z' => .Some(.Redo)
+            'u' => .Some(.Upper)
+            'f' => .Some(.Format)
+            't' => .Some(.Reopen)
+            'k' => .Some(.DeleteLine)
+            'l' => .Some(.DeleteLine)
+            _ => .None
+        }
+    }
+    if c >= '1' && c <= '9' { return .Some(.GoTab((c - '1').to_u64())) }
+    match c {
+        'n' => .Some(.New)
+        't' => .Some(.New)
+        'o' => .Some(.Open)
+        's' => .Some(.Save)
+        'w' => .Some(.CloseTab)
+        'z' => .Some(.Undo)
+        'x' => .Some(.Cut)
+        'c' => .Some(.Copy)
+        'v' => .Some(.Paste)
+        'a' => .Some(.SelectAll)
+        'f' => .Some(.Find)
+        'd' => .Some(.Duplicate)
+        'l' => .Some(.DeleteLine)
+        'u' => .Some(.Lower)
+        'b' => .Some(.GoBracket)
+        'j' => .Some(.JoinLines)
+        '0' => .Some(.ZoomReset)
+        _ => .None
+    }
+}
+
+priv fn lower(ch: u32) -> u8 {
+    if ch > 127 { return 0 }
+    let c = ch.to_u8()
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+pub fn keymap_win(key: ui.KeyIn, m: ui.Mods) -> Option<Cmd> {
+    let ctrl = m.cmd || m.ctrl
+    match key {
+        .Char { ch } => {
+            let c = lower(ch)
+            if m.opt && !ctrl {
+                if c == 'f' && m.shift { return .Some(.Format) }
+                if c == 'h' { return .Some(.ToggleMask) }
+                return .None
+            }
+            // Ctrl+Alt is AltGr, which types characters.
+            if !ctrl || m.opt { return .None }
+            if !m.shift {
+                if c == 'y' { return .Some(.Redo) }
+                if c == 'h' { return .Some(.Replace) }
+                if c == 'g' { return .Some(.GoTo) }
+                if c == 'q' { return .Some(.Comment) }
+            }
+            shared(c, m.shift)
+        }
+        .F { n } => {
+            if n == 1 { return .Some(.Palette) }
+            if n == 3 { return .Some(if ctrl { .FindWord } else if m.shift { .FindPrev } else { .FindNext }) }
+            if n == 8 { return .Some(.NextIssue) }
+            .None
+        }
+        .Tab => if ctrl { .Some(if m.shift { .PrevTab } else { .NextTab }) } else { .None }
+        .PageUp => if ctrl { .Some(.PrevTab) } else { .None }
+        .PageDown => if ctrl { .Some(.NextTab) } else { .None }
+        .Up => if ctrl && m.shift || m.opt && !ctrl { .Some(.MoveUp) } else { .None }
+        .Down => if ctrl && m.shift || m.opt && !ctrl { .Some(.MoveDown) } else { .None }
+        .Enter => if ctrl { .Some(if m.shift { .LineAbove } else { .LineBelow }) } else { .None }
+        .Insert => if m.shift { .Some(.Paste) } else if ctrl { .Some(.Copy) } else { .None }
+        .Delete => if m.shift && !ctrl { .Some(.Cut) } else { .None }
+        _ => .None
+    }
+}
+
+/// Option types characters on a Mac, brackets among them on Nordic keyboards. So no shortcut here is
+/// Option and a letter alone.
+pub fn keymap_mac(key: ui.KeyIn, m: ui.Mods) -> Option<Cmd> {
+    match key {
+        .Char { ch } => {
+            let c = lower(ch)
+            if m.ctrl && !m.cmd { return if c == 'g' { .Some(.GoTo) } else { .None } }
+            if !m.cmd { return .None }
+            if m.opt { return if c == 'f' { .Some(.Replace) } else { .None } }
+            if c == 'g' { return .Some(if m.shift { .FindPrev } else { .FindNext }) }
+            if c == 'e' && !m.shift { return .Some(.FindWord) }
+            if c == 'h' && m.shift { return .Some(.ToggleMask) }
+            shared(c, m.shift)
+        }
+        .F { n } => {
+            if n == 1 { return .Some(.Palette) }
+            if n == 3 { return .Some(if m.shift { .FindPrev } else { .FindNext }) }
+            if n == 8 { return .Some(.NextIssue) }
+            .None
+        }
+        .Tab => if m.ctrl { .Some(if m.shift { .PrevTab } else { .NextTab }) } else { .None }
+        .Up => if m.opt && !m.cmd { .Some(.MoveUp) } else { .None }
+        .Down => if m.opt && !m.cmd { .Some(.MoveDown) } else { .None }
+        .Enter => if m.cmd { .Some(if m.shift { .LineAbove } else { .LineBelow }) } else { .None }
+        _ => .None
+    }
+}
+
+/// Turns the Mac keys for moving and deleting into the ones `Buffer.key` knows.
+pub fn nav_mac(key: ui.KeyIn, m: ui.Mods) -> (ui.KeyIn, ui.Mods) {
+    let word = ui.Mods { ctrl: true, shift: m.shift }
+    let plain = ui.Mods { shift: m.shift }
+    match key {
+        .Left => if m.cmd { (.Home, plain) } else if m.opt { (.Left, word) } else { (key, m) }
+        .Right => if m.cmd { (.End, plain) } else if m.opt { (.Right, word) } else { (key, m) }
+        .Up => if m.cmd { (.Home, word) } else { (key, m) }
+        .Down => if m.cmd { (.End, word) } else { (key, m) }
+        .Backspace => if m.cmd { (.Backspace, ui.Mods { ctrl: true, shift: true }) } else if m.opt { (.Backspace, ui.Mods { ctrl: true }) } else { (key, m) }
+        .Delete => if m.opt { (.Delete, ui.Mods { ctrl: true }) } else { (key, m) }
+        .Char { ch } => if m.ctrl && !m.cmd && ch == 'a' { (.Home, plain) } else if m.ctrl && !m.cmd && ch == 'e' { (.End, plain) } else { (key, m) }
+        _ => (key, m)
+    }
+}
+
+/// How well `text` matches what was typed: letters in order, best at word starts. `.None` is no match.
+pub fn fuzzy(text: str, typed: str) -> Option<u64> {
+    let hay = text.lower()
+    let need = typed.lower()
+    if need.is_empty() { return .Some(0) }
+    if hay.starts_with(need) { return .Some(1000) }
+    if hay.contains(" $need") { return .Some(800) }
+    if hay.contains(need) { return .Some(600) }
+    let a: [u8] = hay
+    let b: [u8] = need
+    let k: u64 = 0
+    let score: u64 = 0
+    for i in 0..a.len() {
+        if k < b.len() && a[i] == b[k] {
+            k += 1
+            if i == 0 || a[i - 1] == ' ' { score += 20 }
+        }
+    }
+    if k == b.len() { .Some(score) } else { .None }
+}

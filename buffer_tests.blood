@@ -1,0 +1,82 @@
+namespace kvasir
+
+test "text round trips through lines" {
+    for t in ["", "a", "a\n", "\n\n", "å\nb"] { assert Buffer.from_text(t).text() == t }
+}
+
+test "undo and redo restore text and caret" {
+    let b = Buffer.from_text("one\ntwo")
+    b.caret = Pos { line: 0, col: 3 }
+    b.anchor = b.caret
+    b.type_text("x")
+    b.type_text("y")
+    b.type_text("\n")
+    assert b.text() == "onexy\n\ntwo"
+    assert b.undo_step()
+    assert b.text() == "onexy\ntwo"
+    assert b.undo_step()
+    assert b.text() == "one\ntwo"
+    assert b.caret == Pos { line: 0, col: 3 }
+    assert !b.undo_step()
+    assert b.redo_step()
+    assert b.redo_step()
+    assert b.text() == "onexy\n\ntwo"
+}
+
+test "random edits undo back to the start" (seed: u64, mut t: std.Tape) {
+    let start = "alpha\nbeta\n\tgamma å\nend"
+    let b = Buffer.from_text(start)
+    let words = ["", "x", "\n", "a\nb\nc", "ö", "  "]
+    for _ in 0..12u64 {
+        b.caret = b.clamp(Pos { line: t.pick(5), col: t.pick(9) })
+        b.anchor = b.clamp(Pos { line: t.pick(5), col: t.pick(9) })
+        b.step()
+        b.insert(words[t.pick(6)])
+    }
+    let after = b.text()
+    while b.undo_step() {}
+    assert b.text() == start
+    while b.redo_step() {}
+    assert b.text() == after
+}
+
+test "words, tabs and wide characters" {
+    let b = Buffer.from_text("let foo_bar = 1\n\tx\nå漢b")
+    assert b.word_right(Pos { line: 0, col: 4 }) == Pos { line: 0, col: 12 }
+    assert b.word_left(Pos { line: 0, col: 11 }) == Pos { line: 0, col: 4 }
+    assert visual_col("\tx", 1) == 4
+    assert visual_col("å漢b", 5) == 3
+    assert byte_col("å漢b", 3.0) == 5
+    assert b.right(Pos { line: 2, col: 0 }) == Pos { line: 2, col: 2 }
+}
+
+test "brackets match across lines" {
+    let b = Buffer.from_text("f(a, [\n1\n])")
+    b.caret = Pos { line: 0, col: 1 }
+    assert b.match_bracket() == .Some((Pos { line: 0, col: 1 }, Pos { line: 2, col: 1 }))
+    b.caret = Pos { line: 2, col: 1 }
+    assert b.match_bracket() == .Some((Pos { line: 0, col: 1 }, Pos { line: 2, col: 1 }))
+}
+
+fn same_bytes(raw: [u8]) -> bool {
+    let d = decode(raw)
+    match encode(d.text, d.encoding, d.eol) { .Ok(v) => v.view_of() == raw, .Err(_) => false }
+}
+
+test "every encoding saves the bytes it opened" {
+    assert same_bytes(b"A=1\r\nB=2\r\n")
+    assert same_bytes(b"A=1\nB=2")
+    assert same_bytes(b"\xEF\xBB\xBFhej\r\n")
+    assert same_bytes(b"\xFF\xFEh\x00\x3D\xD8\x00\xDE\r\x00\n\x00")
+    assert same_bytes(b"\xFE\xFF\x00h\x00\n")
+    assert same_bytes(b"caf\xE9 \x80 \x81")
+    assert same_bytes(b"lone\rcr\n")
+    assert decode(b"caf\xE9").text == "café"
+    assert decode(b"caf\xE9").encoding == .Win1252
+}
+
+test "mixed endings and unmappable characters are reported" {
+    assert decode(b"a\r\nb\nc\r\n").mixed
+    assert decode(b"a\x00b").binary
+    assert encode("a→b", .Win1252, .Lf) is .Err(_)
+}
