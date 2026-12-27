@@ -83,7 +83,8 @@ jobs:
           blood lint
           blood test
       - name: Build
-        run: bash packaging/mac.sh "$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood)"
+        run: |
+          bash packaging/mac.sh "$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood)"
       - name: Install from the disk image and check the app
         run: |
           hdiutil attach dist/*.dmg -mountpoint "$RUNNER_TEMP/kvasir" -nobrowse
