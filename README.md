@@ -70,6 +70,7 @@ Undo takes a format back in one step.
 
 Needs Blood 0.0.25.
 
+    blood pkg fetch
     blood check
     blood lint
     blood test
