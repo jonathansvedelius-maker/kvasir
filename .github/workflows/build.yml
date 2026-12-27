@@ -23,7 +23,7 @@ jobs:
       - name: Install Blood
         shell: pwsh
         run: |
-          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1" -MaximumRetryCount 5 -RetryIntervalSec 5
           & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
       - name: Check and test
@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Blood
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Check and test
