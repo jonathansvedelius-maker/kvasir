@@ -196,3 +196,15 @@ test "an open theme list is not changed by new files" {
         assert a.check_settings() && a.themes.len() == 2 && a.theme == 1
     }
 }
+
+test "a copy of a theme with the longest name can be read" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        let name = "abcdefghij".repeat(6)
+        let text = "{\"name\": \"$name\", \"colors\": {\"background\": \"#010203\"}}"
+        a.add_theme(text)
+        a.add_theme(text)
+        assert a.themes.len() == 4 && !a.note_bad && a.themes[a.theme].name.ends_with(" 2")
+    }
+}

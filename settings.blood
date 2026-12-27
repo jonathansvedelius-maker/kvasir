@@ -213,7 +213,8 @@ priv fn App.save_theme(mut a: App, move t: Theme) -> bool needs { std.sys.Fs } {
         path = "${a.themes_dir()}/${slug(t.name)}.json"
         if !taken && !(try std.sys.Fs.exists(path)).ok().unwrap_or(false) { break }
         n += 1
-        t.name = "$base $n"
+        // Room for the number within the 60 that a name may have.
+        t.name = "${base[..base.floor_char_boundary(std.num.min<u64>(base.len(), 54))].trim_end()} $n"
     }
     let _ = (try std.sys.Fs.make_dir_all(a.themes_dir())).ok()
     let failed = save_text(path, t.to_json())
