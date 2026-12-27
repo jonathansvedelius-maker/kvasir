@@ -1,4 +1,4 @@
-/// Themes: the two that come with the app, and reading and writing theme files.
+/// Themes: the ones that come with the app, and reading and writing theme files.
 namespace kvasir
 
 @derive(Eq)
@@ -123,7 +123,36 @@ pub struct Theme {
 }
 
 pub fn own_themes() -> Vec<Theme> {
-    [Theme { name: "Kvasir Dark", dark: true, look: look(true) }, Theme { name: "Kvasir Light", dark: false, look: look(false) }]
+    [
+        Theme { name: "Kvasir Dark", dark: true, look: look(true) }
+        Theme { name: "Kvasir Light", dark: false, look: look(false) }
+        // The T3 Code themes with the same names.
+        own("Aurora", true, [
+            0x131A2B, 0x0D1220, 0x1D273B, 0x26314A, 0x182134, 0xF5F8FD, 0xB4BED2, 0x66738F, 0x5CCBD4, 0x20394A, 0xE3A0D2, 0x127680
+            0xB9A0E8, 0x95D8CA, 0xE3A0D2, 0x7FDCE3, 0xADDBB7, 0x5CCBD4, 0x8A96AF, 0xA9B4C9, 0xE4DAF8, 0x95D8CA, 0xE3A0D2
+        ])
+        own("Aquilora", false, [
+            0xFFFFFF, 0xF7F8FB, 0xFFFFFF, 0xDEE2E8, 0xF1F4F8, 0x092157, 0x51607B, 0x77859C, 0x124AE9, 0xD2DEF9, 0x784008, 0x124AE9
+            0x124AE9, 0x067446, 0xB42318, 0x5B21B6, 0x143EB3, 0x3730A3, 0x51607B, 0x51607B, 0x784008, 0x067446, 0xB42318
+        ])
+        // The dark palette of the Claude app.
+        own("Claude", true, [
+            0x262624, 0x1F1E1D, 0x30302E, 0x4D4C48, 0x2C2C2A, 0xFAF9F5, 0xC2C0B6, 0x7F7D76, 0xD97757, 0x4B3A33, 0xDA9E25, 0xC6613F
+            0xD97757, 0x65BB30, 0xDA9E25, 0x9B87F5, 0x74ABE2, 0xE8E6DC, 0x9C9A92, 0xC2C0B6, 0xF5B59F, 0x65BB30, 0xFE8181
+        ])
+        // The dark theme of the Codex app, and the colours for code that it ships with.
+        own("Codex", true, [
+            0x181818, 0x111111, 0x262626, 0x303030, 0x202020, 0xFFFFFF, 0xA3A3A3, 0x737373, 0x339CFF, 0x19283C, 0xFFA359, 0x339CFF
+            0xFF678D, 0x5ECC71, 0x68CDF2, 0xD568EA, 0x9D6AFB, 0xFF855E, 0x858585, 0xA3A3A3, 0xFFA359, 0x40C977, 0xFA423E
+        ])
+    ]
+}
+
+/// The colours are in the order of `part`.
+priv fn own(name: str, dark: bool, colors: [u32; 23]) -> Theme {
+    let l = look(dark)
+    for i in 0..PARTS { l.set(i, colors[i]) }
+    Theme { name: name.clone(), dark, look: l }
 }
 
 priv fn hex(c: u32) -> str {

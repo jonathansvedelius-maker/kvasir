@@ -16,6 +16,9 @@ for n in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/kvasir.icns"
 
+# The file types that the app can become the default for. The ones with a question mark are left out.
+types=$(grep -v '^#' extensions.txt | tr -d '\r' | tr ' ' '\n' | grep -v '^?' | sed 's|.*|          <string>&</string>|')
+
 # A file named .env has no extension, so macOS only knows it as public.data.
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -45,6 +48,33 @@ cat > "$app/Contents/Info.plist" <<PLIST
         <string>public.source-code</string>
         <string>public.data</string>
       </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Code file</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>io.github.jonathansvedelius-maker.kvasir.code</string>
+      </array>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.jonathansvedelius-maker.kvasir.code</string>
+      <key>UTTypeDescription</key><string>Code file</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.source-code</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+$types
+        </array>
+      </dict>
     </dict>
   </array>
 </dict>

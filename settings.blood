@@ -26,6 +26,7 @@ pub fn App.load_themes(mut a: App) needs { std.sys.Fs } {
     let now = a.themes[a.theme].name.clone()
     let file = a.themes[a.theme].file.clone()
     let all = own_themes()
+    let own = all.len()
     let bad = ""
     let names: Vec<str> = []
     if (try std.sys.Fs.list(a.themes_dir())).ok() is .Some(entries) { for e in entries { if !(e.kind is .Dir) && e.name.lower().ends_with(".json") { names.push(e.name.clone()) } } }
@@ -41,13 +42,18 @@ pub fn App.load_themes(mut a: App) needs { std.sys.Fs } {
                 t.file = path.clone()
                 // The settings know a theme by its name, so two cannot have the same.
                 let taken = false
-                for old in all { if old.name == t.name { taken = true } }
+                for i in 0..all.len() {
+                    if all[i].name == t.name {
+                        // Themes that came with a later version give way, so an update never changes the chosen one.
+                        if i >= 2 && i < own { all[i].name = "${t.name} (built in)" } else { taken = true }
+                    }
+                }
                 if taken { t.name = "${t.name} ($name)" }
                 all.push(move t)
             }
             .Err(why) => {
                 if bad.is_empty() || path == file { bad = "$name: $why" }
-                for i in 2..a.themes.len() {
+                for i in own..a.themes.len() {
                     if a.themes[i].file == path {
                         let old = a.themes[i]
                         all.push(Theme { name: old.name.clone(), dark: old.dark, look: old.look.clone(), file: path.clone() })

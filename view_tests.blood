@@ -107,3 +107,128 @@ test "open, edit, find, format and save through the window" {
         assert a.ask == .None && a.docs.len() == 1
     }
 }
+
+priv fn tall(lines: u64) -> App {
+    let text = ""
+    for i in 0..lines { text.push("let value$i = 1\n") }
+    let a = App.new()
+    a.docs[0].load("a.ts", Decoded { text, encoding: .Utf8, eol: .Lf })
+    a.w = 900.0
+    a.h = 600.0
+    a.prepare()
+    a
+}
+
+/// A trackpad almost never moves straight down. The small sideways part must not take over.
+test "a trackpad scrolls down, and sideways only as far as the text goes" {
+    let a = tall(400)
+    let w = ui.Scene.open<Msg>(64, 900.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    turn(mut w, mut a, mut sh)
+    for _i in 0..10u64 { w.input_with(mut a, .Wheel { x: 300.0, y: 300.0, dx: 1.5, dy: 20.0, precise: true }, draw, on) }
+    assert a.docs[0].goal == 200.0
+    assert a.docs[0].x == 0.0
+    // Short lines have nowhere to go.
+    for _i in 0..50u64 { w.input_with(mut a, .Wheel { x: 300.0, y: 300.0, dx: 90.0, dy: 2.0, precise: true }, draw, on) }
+    assert a.docs[0].x == 0.0 && a.docs[0].goal == 200.0
+    // A long line can be read to its end and no further.
+    a.docs[0].buf.lines[20] = "x".repeat(300)
+    for _i in 0..50u64 { w.input_with(mut a, .Wheel { x: 300.0, y: 300.0, dx: 90.0, dy: 2.0, precise: true }, draw, on) }
+    let end = 300.0 * a.cw() - a.docs[0].x
+    assert end > 0.0 && end < a.text_w()
+}
+
+test "the scroll bar can be dragged from top to bottom" {
+    let a = tall(400)
+    let w = ui.Scene.open<Msg>(64, 900.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    turn(mut w, mut a, mut sh)
+    let x = a.w - BAR_W * 0.5
+    let (top, size) = a.bar()
+    assert top == 0.0 && size >= 28.0
+    w.input_with(mut a, .Move { x, y: TABS_H + 10.0 }, draw, on)
+    w.input_with(mut a, .Down { x, y: TABS_H + 10.0 }, draw, on)
+    assert a.docs[0].y == 0.0
+    w.input_with(mut a, .Move { x, y: TABS_H + 200.0 }, draw, on)
+    assert (a.bar().0 - 190.0).abs() < 1.0
+    w.input_with(mut a, .Move { x, y: 5000.0 }, draw, on)
+    assert a.docs[0].y == a.max_y()
+    w.input_with(mut a, .Up { x, y: 5000.0 }, draw, on)
+    assert a.docs[0].buf.caret == (Pos {})
+    // It fades away when the mouse leaves, and a short file never has one.
+    w.input_with(mut a, .Move { x: 300.0, y: 300.0 }, draw, on)
+    assert !a.near && a.bar_shown() == 1.0
+    for _i in 0..100u64 { let _ = a.tick(16) }
+    assert a.bar_shown() == 0.0 && a.bar_wide == 0.0 && !a.tick(1)
+    w.input_with(mut a, .Move { x, y: 300.0 }, draw, on)
+    assert a.near && a.bar_shown() == 1.0
+    assert !tall(3).on_bar(x)
+}
+
+test "a trackpad moves through a list, and a pinch of movement does not zoom" {
+    let a = tall(400)
+    let w = ui.Scene.open<Msg>(64, 900.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    turn(mut w, mut a, mut sh)
+    let size = a.font
+    let cmd = ui.Mods { cmd: true }
+    a.update(.Wheel { dx: 0.0, dy: 0.0, precise: true, mods: cmd })
+    a.update(.Wheel { dx: 0.0, dy: 3.0, precise: true, mods: cmd })
+    assert a.font == size
+    a.update(.Wheel { dx: 0.0, dy: -40.0, precise: false, mods: cmd })
+    assert a.font > size
+    a.rest = 0.0
+    a.run(.Palette)
+    w.invalidate()
+    turn(mut w, mut a, mut sh)
+    for _i in 0..16u64 { w.input_with(mut a, .Wheel { x: 450.0, y: 200.0, dx: 1.0, dy: 8.0, precise: true }, draw, on) }
+    assert a.pick == 4 && a.docs[0].goal == 0.0
+}
+
+test "a fast swipe through a list turns when the fingers turn" {
+    let a = tall(400)
+    let none = ui.Mods {}
+    a.run(.Palette)
+    for _i in 0..5u64 { a.update(.Wheel { dx: 0.0, dy: 100.0, precise: true, mods: none }) }
+    let far = a.pick
+    assert far >= 14
+    for _i in 0..8u64 { a.update(.Wheel { dx: 0.0, dy: -10.0, precise: true, mods: none }) }
+    assert a.pick < far
+}
+
+test "a touchpad on Windows sends small steps that add up" {
+    if mac() { return }
+    let a = tall(400)
+    let none = ui.Mods {}
+    a.run(.Palette)
+    for _i in 0..12u64 { a.update(.Wheel { dx: 0.0, dy: 2.0, precise: false, mods: none }) }
+    assert a.pick == 1
+    a.update(.Wheel { dx: 0.0, dy: 24.0, precise: false, mods: none })
+    assert a.pick == 2
+}
+
+test "Shift and a swipe down scrolls sideways" {
+    let a = tall(400)
+    a.w = 900.0
+    a.h = 600.0
+    a.docs[0].buf.lines[0] = "x".repeat(1000)
+    a.update(.Wheel { dx: -1.5, dy: 20.0, precise: true, mods: ui.Mods { shift: true } })
+    assert a.docs[0].x == 20.0 && a.docs[0].goal == 0.0
+}
+
+test "the scroll bar fades although a question came up while the mouse was on it" {
+    let a = tall(400)
+    a.w = 900.0
+    a.h = 600.0
+    a.update(.Near(true))
+    a.update(.Text { text: "x" })
+    a.run(.CloseTab)
+    assert !(a.ask is .None)
+    a.update(.Near(false))
+    assert !a.near
+    for _i in 0..20u64 { a.tick(100) }
+    assert a.bar_shown() == 0.0 && !a.moving()
+}

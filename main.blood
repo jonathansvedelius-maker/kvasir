@@ -7,6 +7,8 @@ extern service FileSys {
     fn next(mut out: [u8]) -> u64 = "kvasir_next_file"
     /// Names of the fonts with fixed width, one on each line.
     fn fonts(mut out: [u8]) -> u64 = "kvasir_fonts"
+    /// Asks the system to open code files in this app. 1 starts it, 0 asks how it went. Zero is not done yet.
+    fn make_default(start: u64) -> u64 = "kvasir_make_default"
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -93,12 +95,21 @@ fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host
     let cursor = ui.ImeCursor.inactive()
     let dropped: [u8; 4096] = [0; 4096]
     let names: [u8; 32768] = [0; 32768]
+    let asking = false
     loop {
         loop {
             let n = FileSys.next(mut dropped)
             if n == 0 { break }
             if (try std.text.from_utf8_slice(dropped[0..n])).ok() is .Some(path) { a.open(path) }
             w.invalidate()
+        }
+        if asking {
+            let result = FileSys.make_default(0)
+            if result != 0 {
+                asking = false
+                a.default_made(result)
+                w.invalidate()
+            }
         }
         let name = title(a)
         if name != shown {
@@ -134,6 +145,10 @@ fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host
                 .Quit => {
                     a.finish_settings()
                     return 0
+                }
+                .MakeDefault => if !asking {
+                    asking = true
+                    let _ = FileSys.make_default(1)
                 }
                 .PasteTheme => if sh.clipboard_read() is .Some(text) { a.add_theme(text) } else { a.say("The clipboard has no text", true) }
                 .Fonts => {

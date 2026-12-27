@@ -1,6 +1,8 @@
-// Files that macOS asks the app to open: from Finder, "Open With", the Dock icon or `open -a`.
+// What Blood 0.0.25 has no call for on a Mac: the list of fonts, default apps, and the files that macOS asks
+// the app to open: from Finder, "Open With", the Dock icon or `open -a`.
 // Blood's window code has no hook for this, so the method is added to its application delegate.
 #import <Cocoa/Cocoa.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #include <stdint.h>
 #include <string.h>
@@ -55,5 +57,44 @@ uint64_t kvasir_fonts(uint8_t *out, size_t cap) {
             used += n + 1;
         }
         return used;
+    }
+}
+
+static uint64_t g_default;
+
+// One type at a time, so that macOS never shows several questions at once.
+static void set_default(NSArray<UTType *> *types, NSUInteger i, NSUInteger failed) {
+    if (i == types.count) {
+        g_default = failed == 0 ? 1 : 5;
+        return;
+    }
+    [NSWorkspace.sharedWorkspace setDefaultApplicationAtURL:NSBundle.mainBundle.bundleURL
+                                          toOpenContentType:types[i]
+                                          completionHandler:^(NSError *error) {
+        if (error) NSLog(@"Kvasir is not the default app for %@: %@", types[i].identifier, error);
+        dispatch_async(dispatch_get_main_queue(), ^{ set_default(types, i + 1, failed + (error ? 1 : 0)); });
+    }];
+}
+
+// Makes this app the default for the extensions in its Info.plist. 1 starts it, 0 asks for the result:
+// 0 not done yet, 1 all done, 4 the app is not installed, 5 some types were refused.
+uint64_t kvasir_make_default(uint64_t start) {
+    @autoreleasepool {
+        if (!start) return g_default;
+        g_default = 0;
+        NSString *place = NSBundle.mainBundle.bundlePath;
+        // An app that runs from the disk image, or from where macOS isolates downloads, is gone later.
+        if (![place hasSuffix:@".app"] || [place hasPrefix:@"/Volumes/"] || [place containsString:@"/AppTranslocation/"]) return g_default = 4;
+        NSMutableOrderedSet<UTType *> *types = [NSMutableOrderedSet orderedSet];
+        for (NSDictionary *type in [NSBundle.mainBundle objectForInfoDictionaryKey:@"UTImportedTypeDeclarations"]) {
+            for (NSString *ext in type[@"UTTypeTagSpecification"][@"public.filename-extension"]) {
+                UTType *t = [UTType typeWithFilenameExtension:ext];
+                if (t) [types addObject:t];
+            }
+        }
+        // A name such as .env has no extension on a Mac, so it only counts as plain data.
+        [types addObject:UTTypeData];
+        set_default(types.array, 0, 0);
+        return 0;
     }
 }

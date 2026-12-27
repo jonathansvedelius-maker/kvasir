@@ -122,9 +122,10 @@ priv fn draw_editor(a: App, l: Look, mut v: ui.View<Msg>) {
     v.on_input { move e =>
         match e.kind {
             .Down { button, clicks } => if button is .Left { .Send(.Down { x: e.x, y: e.y, clicks, shift: e.mods.shift }) } else { .Take }
-            .Move => if a.grab is .None { .Pass } else { .Send(.Drag { x: e.x, y: e.y }) }
+            .Move => if !(a.grab is .None) { .Send(.Drag { x: e.x, y: e.y }) } else if a.on_bar(e.x) != a.near { .Send(.Near(!a.near)) } else { .Pass }
+            .Leave => if a.near { .Send(.Near(false)) } else { .Pass }
             .Up { .. } | .Cancel => .Send(.Release)
-            .Wheel { dx, dy, .. } => .Send(.Wheel { dx, dy, mods: e.mods })
+            .Wheel { dx, dy, precise } => .Send(.Wheel { dx, dy, precise, mods: e.mods })
             _ => keys(e)
         }
     }
@@ -235,13 +236,9 @@ priv fn draw_text(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
         let x = (visual_col(line, line.len()).to_f32() + 3.0) * cw - x0
         let _ = v.paint_text(a.docs[a.tab].issues[k].text, ui.PaintText { at: ui.Rect.new(x, i.to_f32() * lh - y0, 700.0, lh), color: rgba(l.warn, 0.95), font: ui_font(a.font * 0.9, 0) })
     }
+    if a.map_w() == 0.0 { draw_bar(a, l, w, mut v) }
     if a.is_blank(a.tab) {
         let _ = v.paint_text("Start typing, or press Ctrl+O to open a file. Ctrl+Shift+P shows every command.", ui.PaintText { at: ui.Rect.new(cw, 0.0, w, lh), color: rgb(l.faint), font: ui_font(a.font * 0.95, 0) })
-    }
-    if a.map_w() == 0.0 && a.max_y() > 0.0 {
-        let whole = a.max_y() + h
-        let bar = std.num.max<f32>(h * h / whole, 28.0)
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 8.0, (h - bar) * y0 / a.max_y(), 5.0, bar), fill: rgba(l.soft, if a.is_dark() { 0.12 } else { 0.4 }), radius: 2.5 })
     }
 }
 
@@ -294,6 +291,16 @@ priv fn draw_line(a: App, l: Look, mut v: ui.View<Msg>, i: u64, hide: bool, w: f
     }
 }
 
+/// The scroll bar, on top of the right edge of a pane that is `w` wide.
+priv fn draw_bar(a: App, l: Look, w: f32, mut v: ui.View<Msg>) {
+    let shown = a.bar_shown()
+    if shown <= 0.0 { return }
+    let (top, size) = a.bar()
+    let thick = 4.0 + 4.0 * a.bar_wide
+    let ink = if a.grab is .Bar { 0.85 } else { 0.4 + 0.25 * a.bar_wide }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - thick - 3.0, top + 3.0, thick, size - 6.0), fill: rgba(l.soft, ink * shown), radius: thick * 0.5 })
+}
+
 priv fn draw_map(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, h), fill: rgb(l.line) })
     let from = a.map_from()
@@ -332,6 +339,7 @@ priv fn draw_map(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, (hit.line - from).to_f32() * MAP_LINE, MAP_W, 2.5), fill: rgba(l.warn, 0.4) })
         }
     }
+    draw_bar(a, l, MAP_W, mut v)
 }
 
 // ---- Status bar
@@ -474,7 +482,13 @@ priv fn draw_list(a: App, l: Look, mut v: ui.View<Msg>) {
                 v.text("none", "Nothing matches", s)
             }
         }
-        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { .. } => .Take
+                .Wheel { dx, dy, precise } => .Send(.Wheel { dx, dy, precise, mods: e.mods })
+                _ => .Pass
+            }
+        }
     }
     v.on_click(.ClosePanel)
     v.on_input { move e => keys(e) }
