@@ -214,6 +214,8 @@ pub struct App {
     /// The settings file has an error, so it must not be written over.
     settings_bad: bool = false
     settings_stamp: Stamp = Stamp {}
+    /// The settings as they were last read or written.
+    kept: Kept = Kept {}
     theme_stamp: Stamp = Stamp {}
     map: bool = true
     mask: bool = false

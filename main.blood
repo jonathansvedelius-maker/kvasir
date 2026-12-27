@@ -132,7 +132,7 @@ fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host
                 .Copy { text } => if !sh.clipboard_write(text) { a.say("The clipboard is busy. Try again", true) }
                 .Paste => if sh.clipboard_read() is .Some(text) { a.paste(text) }
                 .Quit => {
-                    a.keep_settings()
+                    a.finish_settings()
                     return 0
                 }
                 .PasteTheme => if sh.clipboard_read() is .Some(text) { a.add_theme(text) } else { a.say("The clipboard has no text", true) }

@@ -55,6 +55,8 @@ pub fn App.load_themes(mut a: App) needs { std.sys.Fs } {
     a.themes = move all
     a.theme = 0
     a.find_theme(now, file)
+    // The settings know the theme by its name.
+    if a.themes[a.theme].name != now { a.unkept = true }
     a.theme_stamp = if a.themes[a.theme].file.is_empty() { no_stamp() } else { stamp(a.themes[a.theme].file).unwrap_or(no_stamp()) }
     if !bad.is_empty() { a.say(bad, true) }
 }
@@ -66,6 +68,12 @@ priv fn App.find_theme(mut a: App, name: str, file: str) -> bool {
     false
 }
 
+/// What the settings file holds.
+@derive(Eq)
+pub struct Kept { theme: str = "Kvasir Dark", face: str = "", font: f32 = FONT_SIZE, map: bool = true }
+
+priv fn App.values(a: App) -> Kept { Kept { theme: a.themes[a.theme].name.clone(), face: a.face.clone(), font: a.font, map: a.map } }
+
 /// Reads the settings file. Without one, everything has its standard value.
 pub fn App.load_settings(mut a: App) needs { std.sys.Fs } {
     if a.home.is_empty() { return }
@@ -75,6 +83,7 @@ pub fn App.load_settings(mut a: App) needs { std.sys.Fs } {
     if a.settings_stamp == no_stamp() {
         a.settings_bad = false
         a.load_themes()
+        a.kept = a.values()
         return
     }
     let text = match read_text(path) {
@@ -106,17 +115,38 @@ pub fn App.load_settings(mut a: App) needs { std.sys.Fs } {
         a.say(failed, true)
         return
     }
+    let was = a.themes[a.theme].name.clone()
+    let file = a.themes[a.theme].file.clone()
     a.load_themes()
-    if !a.find_theme(theme, "") {
+    // The chosen theme may have got a new name in its file that the settings do not have yet.
+    let same = theme == was && !file.is_empty() && a.themes[a.theme].file == file
+    if !same { a.unkept = false }
+    if !same && !a.find_theme(theme, "") {
         a.theme = 0
         a.say("There is no theme called $theme", true)
     }
     a.theme_stamp = if a.themes[a.theme].file.is_empty() { no_stamp() } else { stamp(a.themes[a.theme].file).unwrap_or(no_stamp()) }
+    a.kept = a.values()
+}
+
+/// The file has changed since it was read, and so has something here. Takes the file and puts the changes from here on top.
+priv fn App.merge_settings(mut a: App) needs { std.sys.Fs } {
+    let old = a.kept.clone()
+    let mine = a.values()
+    let file = a.themes[a.theme].file.clone()
+    a.load_settings()
+    a.unkept = true
+    if a.settings_bad { return }
+    if mine.theme != old.theme { let _ = a.find_theme(mine.theme, file) }
+    if mine.face != old.face { a.face = mine.face.clone() }
+    if mine.font != old.font { a.font = mine.font }
+    if mine.map != old.map { a.map = mine.map }
 }
 
 /// Writes the settings when something in them has changed.
 pub fn App.keep_settings(mut a: App) needs { std.sys.Fs } {
     if !a.unkept || a.home.is_empty() { return }
+    if stamp(a.settings_path()).unwrap_or(no_stamp()) != a.settings_stamp { a.merge_settings() }
     a.unkept = false
     if a.settings_bad {
         a.say("settings.json has an error, so the change is not saved", true)
@@ -125,13 +155,22 @@ pub fn App.keep_settings(mut a: App) needs { std.sys.Fs } {
     let text = "{\n  \"theme\": ${std.json.encode(a.themes[a.theme].name)},\n  \"font\": ${std.json.encode(a.face)},\n  \"fontSize\": ${a.font},\n  \"minimap\": ${a.map}\n}\n"
     let _ = (try std.sys.Fs.make_dir_all(a.home)).ok()
     let failed = save_text(a.settings_path(), text)
-    if !failed.is_empty() { a.say(failed, true) }
+    if !failed.is_empty() { a.say(failed, true) } else { a.kept = a.values() }
     a.settings_stamp = stamp(a.settings_path()).unwrap_or(no_stamp())
+}
+
+/// Saves everything before the app quits, a new name in the file of the theme included.
+pub fn App.finish_settings(mut a: App) needs { std.sys.Fs } {
+    a.panel = .None
+    let _ = a.check_settings()
+    let _ = a.check_settings()
+    a.keep_settings()
 }
 
 /// Saves own changes and picks up changes that were made to the files. Returns true when the screen may be different.
 pub fn App.check_settings(mut a: App) -> bool needs { std.sys.Fs } {
-    if a.home.is_empty() { return false }
+    // The rows of an open theme list point into the themes, so leave everything alone until it closes.
+    if a.home.is_empty() || a.panel is .Theme { return false }
     if a.unkept {
         a.keep_settings()
         return true
@@ -140,9 +179,8 @@ pub fn App.check_settings(mut a: App) -> bool needs { std.sys.Fs } {
         a.load_settings()
         return true
     }
-    // The marked row in an open theme list points into the themes, so leave them alone until it closes.
     let file = a.themes[a.theme].file.clone()
-    if a.panel is .Theme || file.is_empty() { return false }
+    if file.is_empty() { return false }
     let now = stamp(file).unwrap_or(no_stamp())
     if now == a.theme_stamp { return false }
     a.load_themes()
@@ -194,8 +232,13 @@ priv fn App.save_theme(mut a: App, move t: Theme) -> bool needs { std.sys.Fs } {
 /// File name for a theme: small letters, digits and hyphens.
 priv fn slug(name: str) -> str {
     let out = ""
+    let gap = false
     for b in std.bytes.of_str(name.lower()) {
-        if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' { out.push_byte(b) } else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+        if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' {
+            if gap && !out.is_empty() { out.push("-") }
+            gap = false
+            out.push_byte(b)
+        } else { gap = true }
     }
     if out.is_empty() { "theme" } else { out }
 }
