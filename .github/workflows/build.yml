@@ -12,7 +12,8 @@ env:
 
 jobs:
   windows:
-    runs-on: windows-2025
+    # Blood 0.0.25 refuses the headers of the newer images.
+    runs-on: windows-2022
     timeout-minutes: 40
     env:
       BLOOD_CPU: x86-64

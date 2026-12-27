@@ -80,8 +80,8 @@ test "open, edit, find, format and save through the window" {
         w.input_with(mut a, .Key { key: .Escape }, draw, on)
         assert a.panel == .None
 
-        // Alt+Shift+F tidies the file.
-        w.input_with(mut a, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { opt: true, shift: true } }, draw, on)
+        // Ctrl+Shift+F, or Command+Shift+F, tidies the file.
+        w.input_with(mut a, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, shift: true } }, draw, on)
         assert a.docs[0].buf.text() == "B=1\nA=two3\n"
 
         // Ctrl+S asks for a save.

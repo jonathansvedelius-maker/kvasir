@@ -128,6 +128,7 @@ test "shortcuts on Windows and on a Mac" {
     assert keymap_win(.Char { ch: '3' }, ctrl) == .Some(.GoTab(2))
     assert keymap_win(.Char { ch: '7' }, ui.Mods { ctrl: true, shift: true }) == .Some(.Comment)
     assert keymap_win(.Char { ch: 't' }, ui.Mods { ctrl: true, shift: true }) == .Some(.Reopen)
+    assert keymap_win(.Char { ch: 'f' }, ui.Mods { opt: true, shift: true }) == .Some(.Format)
     // AltGr types characters, so it never runs a command.
     assert keymap_win(.Char { ch: '7' }, ui.Mods { ctrl: true, opt: true }) == .None
     assert keymap_win(.Char { ch: 229 }, ctrl) == .None
