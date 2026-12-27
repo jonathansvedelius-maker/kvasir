@@ -90,3 +90,7 @@ Needs Blood 0.0.25.
     python e2e.py kvasir.exe
 
 `e2e.py` starts the real Windows program with made-up files in a temporary folder. `packaging/e2e_mac.sh` does the same on a Mac. GitHub runs all of it and builds the installers, see `.github/workflows/build.yml`.
+
+## License
+
+[MIT](LICENSE). Kvasir contains parts of Blood's libraries, see the [notices](packaging/blood-notices.md).
