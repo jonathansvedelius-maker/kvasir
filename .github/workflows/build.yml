@@ -26,14 +26,11 @@ jobs:
           & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
       - name: Use the Windows 22621 SDK
-        # Blood 0.0.25 refuses native code whose headers contain inline assembly, as the 26100 SDK has.
+        # With the runner's default SDK, Blood 0.0.25 refuses the native window code ("inline assembly").
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS=%%i
-          echo #include ^<windows.h^> > %RUNNER_TEMP%\t.c
-          clang -E %RUNNER_TEMP%\t.c | find /c "__asm"
           call "%VS%\VC\Auxiliary\Build\vcvars64.bat" 10.0.22621.0
-          clang -E %RUNNER_TEMP%\t.c | find /c "__asm"
           for %%v in (INCLUDE LIB LIBPATH VCToolsInstallDir VCToolsVersion WindowsSdkDir WindowsSDKVersion UCRTVersion UniversalCRTSdkDir) do call echo %%v=%%%%v%%>> %GITHUB_ENV%
           exit /b 0
       - name: Check and test

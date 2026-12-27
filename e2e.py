@@ -110,6 +110,7 @@ with tempfile.TemporaryDirectory() as d:
         assert open(name, "rb").read() == before
         time.sleep(0.4)
         if out:
+            os.makedirs(out, exist_ok=True)
             shot(h, os.path.join(out, "real.png"))
         u.PostMessageW(h, CLOSE, 0, 0)
         time.sleep(0.6)
