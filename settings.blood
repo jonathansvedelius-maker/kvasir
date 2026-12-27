@@ -39,6 +39,10 @@ pub fn App.load_themes(mut a: App) needs { std.sys.Fs } {
         match move got {
             .Ok(t) => {
                 t.file = path.clone()
+                // The settings know a theme by its name, so two cannot have the same.
+                let taken = false
+                for old in all { if old.name == t.name { taken = true } }
+                if taken { t.name = "${t.name} ($name)" }
                 all.push(move t)
             }
             .Err(why) => {

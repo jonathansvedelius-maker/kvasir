@@ -208,3 +208,17 @@ test "a copy of a theme with the longest name can be read" {
         assert a.themes.len() == 4 && !a.note_bad && a.themes[a.theme].name.ends_with(" 2")
     }
 }
+
+test "two themes with the same name are told apart, also after a restart" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        a.edit_theme()
+        std.sys.Fs.write("/cfg/themes/my-theme.json", std.bytes.of_str("{\"name\": \"Kvasir Dark\", \"colors\": {\"background\": \"#010203\"}}"))?
+        assert a.check_settings() && a.look().bg == 0x010203
+        a.finish_settings()
+        let b = fresh()
+        b.load_settings()
+        assert b.look().bg == 0x010203 && b.themes[b.theme].name == "Kvasir Dark (my-theme.json)" && !b.note_bad
+    }
+}
