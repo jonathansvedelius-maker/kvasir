@@ -25,12 +25,17 @@ jobs:
           Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1" -MaximumRetryCount 5 -RetryIntervalSec 5
           & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
-          # Blood 0.0.25 refuses the headers of the machine's newer Clang. The one in Visual Studio works.
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
-          $llvm = "$vs\VC\Tools\Llvm\x64\bin"
-          & "$llvm\clang.exe" --version
-          $llvm >> $env:GITHUB_PATH
-          "BLOOD_CC=$llvm\clang.exe" >> $env:GITHUB_ENV
+      - name: Use the Windows 22621 SDK
+        # Blood 0.0.25 refuses native code whose headers contain inline assembly, as the 26100 SDK has.
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS=%%i
+          echo #include ^<windows.h^> > %RUNNER_TEMP%\t.c
+          clang -E %RUNNER_TEMP%\t.c | find /c "__asm"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" 10.0.22621.0
+          clang -E %RUNNER_TEMP%\t.c | find /c "__asm"
+          for %%v in (INCLUDE LIB LIBPATH VCToolsInstallDir VCToolsVersion WindowsSdkDir WindowsSDKVersion UCRTVersion UniversalCRTSdkDir) do call echo %%v=%%%%v%%>> %GITHUB_ENV%
+          exit /b 0
       - name: Check and test
         shell: pwsh
         run: |
