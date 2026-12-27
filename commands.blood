@@ -11,7 +11,7 @@ pub enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleTheme, ToggleMinimap
     CopyPath, Reveal, Quit
     Reopen, FindWord, GoBracket, JoinLines, LineBelow, LineAbove
-    Settings, PickTheme, PickFont, EditTheme, CopyThemeGuide, PasteTheme, SettingsFile
+    Settings, PickTheme, PickFont, EditTheme, CopyThemeGuide, PasteTheme, SettingsFile, MakeDefault
     /// Goes to a tab by its place, counted from 0. The last one also answers to 9.
     GoTab(u64)
 }
@@ -20,17 +20,17 @@ pub enum Cmd {
 pub fn mac() -> bool { std.os.macos() }
 
 /// Order in the command palette.
-pub const COMMANDS: [Cmd; 53] = [
+pub const COMMANDS: [Cmd; 54] = [
     .Open, .Save, .SaveAs, .SaveAll, .New, .CloseTab, .Format, .Find, .Replace, .GoTo,
     .Comment, .Duplicate, .DeleteLine, .MoveUp, .MoveDown, .SortLines, .TrimEnds, .Upper, .Lower,
     .PickLang, .PickEncoding, .ToggleEol, .NextIssue, .ToggleMask, .ToggleTheme, .ToggleMinimap,
     .ZoomIn, .ZoomOut, .ZoomReset, .Undo, .Redo, .Cut, .Copy, .Paste, .SelectAll,
     .NextTab, .PrevTab, .Reopen, .FindWord, .GoBracket, .JoinLines, .LineBelow, .LineAbove, .CopyPath, .Reveal,
-    .Settings, .PickTheme, .PickFont, .EditTheme, .CopyThemeGuide, .PasteTheme, .SettingsFile, .Quit,
+    .Settings, .PickTheme, .PickFont, .EditTheme, .CopyThemeGuide, .PasteTheme, .SettingsFile, .MakeDefault, .Quit,
 ]
 
 /// Rows of the settings panel.
-pub const SETTINGS: [Cmd; 10] = [.PickTheme, .PickFont, .ZoomIn, .ZoomOut, .ZoomReset, .ToggleMinimap, .CopyThemeGuide, .PasteTheme, .EditTheme, .SettingsFile]
+pub const SETTINGS: [Cmd; 11] = [.PickTheme, .PickFont, .ZoomIn, .ZoomOut, .ZoomReset, .ToggleMinimap, .MakeDefault, .CopyThemeGuide, .PasteTheme, .EditTheme, .SettingsFile]
 
 /// Name and shortcut on Windows.
 pub fn Cmd.info(c: Cmd) -> (str, str) {
@@ -92,6 +92,7 @@ pub fn Cmd.info(c: Cmd) -> (str, str) {
         .CopyThemeGuide => ("Copy theme instructions for an AI", "")
         .PasteTheme => ("Add theme from clipboard", "")
         .SettingsFile => ("Open the settings file", "")
+        .MakeDefault => ("Make Kvasir the default app for code files", "")
     }
 }
 

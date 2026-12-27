@@ -1,0 +1,25 @@
+# File types that Kvasir can be the default app for. Read by associate.ps1 on Windows and packaging/mac.sh.
+# A question mark means that Kvasir offers to open the file but does not take it over: files that run or are
+# shown when you double-click them, projects for Visual Studio, and .mts, which is also video from cameras.
+env envrc flaskenv
+local development production staging example
+json jsonc json5 webmanifest map
+yml yaml toml
+ini cfg conf properties config props targets
+editorconfig gitconfig gitattributes gitignore npmrc prettierrc babelrc eslintrc
+md markdown mdx
+vue svelte astro cshtml
+xml xaml plist xsd xsl resx
+css scss sass less
+js mjs cjs jsx ts cts tsx
+pyi rs blood
+c h cpp cc cxx hpp hxx ino
+swift kt kts java gradle groovy go cs csx
+php phtml rb rake gemspec lua
+sh bash zsh bashrc zshrc bash_profile
+sql diff patch mk dockerfile
+ps1 psm1 psd1
+txt log text
+?html ?htm ?svg
+?bat ?cmd ?reg ?inf ?py ?pyw
+?csproj ?mts

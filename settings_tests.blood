@@ -60,17 +60,17 @@ test "an answer from an AI becomes a theme that is kept" {
         let a = fresh()
         a.load_settings()
         a.add_theme(answer_text())
-        assert a.themes.len() == 3 && a.theme == 2 && !a.is_dark()
+        assert a.themes.len() == own_themes().len() + 1 && a.theme == own_themes().len() && !a.is_dark()
         assert a.look().bg == 0xF0F4F8 && a.look().button == 0x005F87 && a.look().line == look(false).line
         // The same name again does not replace the first.
         a.add_theme(answer_text())
-        assert a.themes.len() == 4 && a.themes[a.theme].name == "Fjord Å 2"
+        assert a.themes.len() == own_themes().len() + 2 && a.themes[a.theme].name == "Fjord Å 2"
         let b = fresh()
         b.load_settings()
         assert b.themes[b.theme].name == "Fjord Å 2" && b.look().bg == 0xF0F4F8
         // A bad answer changes nothing.
         b.add_theme("{\"name\": 1}")
-        assert b.note_bad && b.themes.len() == 4 && b.themes[b.theme].name == "Fjord Å 2"
+        assert b.note_bad && b.themes.len() == own_themes().len() + 2 && b.themes[b.theme].name == "Fjord Å 2"
     }
 }
 
@@ -188,12 +188,12 @@ test "an open theme list is not changed by new files" {
         a.load_settings()
         a.add_theme(answer_text())
         a.open_panel(.Theme)
-        assert a.pick == 2
+        assert a.pick == own_themes().len()
         std.sys.Fs.remove("/cfg/themes/fjord.json")?
         std.sys.Fs.write("/cfg/settings.json", std.bytes.of_str("{\"theme\": \"Kvasir Light\"}"))?
-        assert !a.check_settings() && a.themes.len() == 3 && a.look().bg == 0xF0F4F8
+        assert !a.check_settings() && a.themes.len() == own_themes().len() + 1 && a.look().bg == 0xF0F4F8
         a.update(.Key { key: .Escape, mods: ui.Mods {} })
-        assert a.check_settings() && a.themes.len() == 2 && a.theme == 1
+        assert a.check_settings() && a.themes.len() == own_themes().len() && a.theme == 1
     }
 }
 
@@ -205,7 +205,7 @@ test "a copy of a theme with the longest name can be read" {
         let text = "{\"name\": \"$name\", \"colors\": {\"background\": \"#010203\"}}"
         a.add_theme(text)
         a.add_theme(text)
-        assert a.themes.len() == 4 && !a.note_bad && a.themes[a.theme].name.ends_with(" 2")
+        assert a.themes.len() == own_themes().len() + 2 && !a.note_bad && a.themes[a.theme].name.ends_with(" 2")
     }
 }
 
@@ -220,5 +220,24 @@ test "two themes with the same name are told apart, also after a restart" {
         let b = fresh()
         b.load_settings()
         assert b.look().bg == 0x010203 && b.themes[b.theme].name == "Kvasir Dark (my-theme.json)" && !b.note_bad
+    }
+}
+
+test "the themes that come with the app are in the list and kept by name" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_themes()
+        a.open_panel(.Theme)
+        for name in ["Aurora", "Aquilora", "Claude", "Codex"] {
+            let found = false
+            for r in a.rows { if r.label == name { found = true } }
+            assert found
+        }
+        a.panel = .None
+        a.use_theme(2)
+        a.keep_settings()
+        let b = fresh()
+        b.load_settings()
+        assert b.themes[b.theme].name == "Aurora" && b.look().bg == 0x131A2B && b.is_dark()
     }
 }

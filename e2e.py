@@ -219,6 +219,49 @@ with tempfile.TemporaryDirectory() as d:
         until(lambda: title(h) == "släpp.json - Kvasir", "a file dropped on the window opens")
     finally:
         p.kill()
+    # Scrolling: down with some sideways movement in it, then far to the right, where the text must stay in view.
+    tall = os.path.join(d, "tall.ts")
+    with open(tall, "w", newline="\n") as f:
+        f.write("".join("let v%d = 1\n" % i for i in range(400)))
+    p = subprocess.Popen([exe, tall])
+    try:
+        h = window(p.pid)
+        until(lambda: title(h) == "tall.ts - Kvasir", "a file for scrolling opens")
+        time.sleep(0.4)
+        r = w.RECT()
+        u.GetClientRect(h, ctypes.byref(r))
+        at = w.POINT(r.right // 2, r.bottom // 2)
+        client = at.y << 16 | at.x
+        u.ClientToScreen(h, ctypes.byref(at))
+        screen = ctypes.c_int32((at.y & 0xFFFF) << 16 | at.x & 0xFFFF).value
+        for _ in range(40):
+            u.PostMessageW(h, 0x20E, 40 << 16, screen)
+            u.PostMessageW(h, 0x20A, (-120 & 0xFFFF) << 16, screen)
+            time.sleep(0.03)
+        time.sleep(0.5)
+        if out:
+            shot(h, os.path.join(out, "real-scroll.png"))
+        for _ in range(60):
+            u.PostMessageW(h, 0x20E, 120 << 16, screen)
+        time.sleep(1.8)
+        if out:
+            shot(h, os.path.join(out, "real-scrolled.png"))
+        u.PostMessageW(h, 0x201, 1, client)
+        u.PostMessageW(h, 0x202, 0, client)
+        time.sleep(0.2)
+        u.PostMessageW(h, CHAR, ord("Z"), 1)
+        until(lambda: title(h).startswith("•"), "a click after scrolling puts the caret in the text")
+        u.PostMessageW(h, CLOSE, 0, 0)
+        time.sleep(0.4)
+        u.PostMessageW(h, KEYDOWN, 0x0D, 0x001C0001)
+        until(lambda: p.poll() is not None, "the scrolled file is saved")
+        line = next(i for i, s in enumerate(open(tall).read().split("\n")) if "Z" in s)
+        # Without scrolling the click lands on about line 15.
+        assert line > 40, "FAIL: the wheel did not scroll down, line %d" % line
+        print("ok   the wheel scrolls down although it also moves sideways")
+    finally:
+        if p.poll() is None:
+            p.kill()
     # Themes and settings.
     themes = os.path.join(config, "themes")
     os.makedirs(themes)
@@ -228,7 +271,10 @@ with tempfile.TemporaryDirectory() as d:
         f.write(theme("#203040"))
     with open(kept, "w") as f:
         f.write('{"theme": "Test", "font": "Consolas", "fontSize": 18}')
-    p = subprocess.Popen([exe])
+    code = os.path.join(d, "code.ts")
+    with open(code, "w", newline="\n") as f:
+        f.write('import { readFile } from "node:fs";\n\n// Reads the settings.\nexport class Settings {\n  size: number = 13.5;\n}\n\nexport async function load(path: string): Promise<Settings> {\n  const raw = JSON.parse(await readFile(path, "utf8"));\n  if (!raw.size) return new Settings();\n  return { size: raw.size };\n}\n')
+    p = subprocess.Popen([exe, code])
     try:
         h = window(p.pid)
         until(lambda: middle(h) == "203040", "the theme in the settings is used from the start")
@@ -244,6 +290,15 @@ with tempfile.TemporaryDirectory() as d:
         write_text(h, "kvasir light")
         press(h, 0x0D)
         until(lambda: middle(h) == "FCFAF8", "a theme from the list is used")
+        for name, color in [("Aurora", "131A2B"), ("Aquilora", "FFFFFF"), ("Claude", "262624"), ("Codex", "181818"), ("Kvasir Light", "FCFAF8")]:
+            press(h, 0x70)
+            write_text(h, "change theme")
+            press(h, 0x0D)
+            write_text(h, name.lower())
+            press(h, 0x0D)
+            until(lambda: middle(h) == color, "the theme %s is used" % name)
+            if out:
+                shot(h, os.path.join(out, "theme-%s.png" % name.lower().replace(" ", "-")))
         until(lambda: settings(kept).get("theme") == "Kvasir Light", "the choice is kept")
         now = settings(kept)
         assert now["font"] == "Consolas" and now["fontSize"] == 18, now

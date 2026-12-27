@@ -1,4 +1,4 @@
-// Files dropped on the window. Blood 0.0.25 has no event for this on Windows.
+// What Blood 0.0.25 has no call for on Windows: dropped files, the list of fonts and default apps.
 #include <windows.h>
 #include <shellapi.h>
 #include <stdint.h>
@@ -93,4 +93,15 @@ uint64_t kvasir_fonts(uint8_t *out, size_t cap) {
     EnumFontFamiliesExW(dc, &all, add_font, (LPARAM)&n, 0);
     ReleaseDC(NULL, dc);
     return n.used;
+}
+
+// Opens Kvasir's page among the default apps in Settings. Windows lets only the person make the choice.
+// Returns 2 when the page opened, 3 when the installer has not registered the app, and 6 on failure.
+uint64_t kvasir_make_default(uint64_t start) {
+    static uint64_t result;
+    if (!start) return result;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"Kvasir", RRF_RT_REG_SZ, NULL, NULL, NULL) != ERROR_SUCCESS) return result = 3;
+    // Older versions of Windows ignore the name and show the whole list.
+    HINSTANCE r = ShellExecuteW(NULL, L"open", L"ms-settings:defaultapps?registeredAppUser=Kvasir", NULL, NULL, SW_SHOWNORMAL);
+    return result = (INT_PTR)r > 32 ? 2 : 6;
 }

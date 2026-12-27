@@ -42,6 +42,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         a.show(1)
         a.docs[1].buf.go(kvasir.Pos { line: 24, col: 14 }, false)
         ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/code.png") && ok
+        // The scroll bar while scrolling, and with the mouse on it.
+        a.update(.Wheel { dx: 0.0, dy: 300.0, precise: true, mods: ui.Mods {} })
+        ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/bar.png") && ok
+        a.update(.Near(true))
+        let _ = a.tick(200)
+        ok = kvasir.shot(mut a, 460.0, 640.0, "$dir/bar-small.png") && ok
+        a.update(.Near(false))
         a.run(.Replace)
         for c in ["c", "o", "n", "s", "t"] { a.update(.Text { text: c.clone() }) }
         ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/find.png") && ok
@@ -58,6 +65,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         ok = kvasir.shot(mut a, 760.0, 560.0, "$dir/ask.png") && ok
         a.update(.Answer(2))
         a.show(1)
+        for i in 2..a.themes.len() {
+            a.theme = i
+            ok = kvasir.shot(mut a, 900.0, 560.0, "$dir/theme-$i.png") && ok
+        }
+        a.theme = 0
         a.run(.Settings)
         ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/settings.png") && ok
         ok = kvasir.shot(mut a, 460.0, 640.0, "$dir/settings-small.png") && ok

@@ -22,7 +22,15 @@ This is an early version, and Blood is itself a pre-release. Keep backups of imp
 - Marks duplicate keys, spaces around `=`, and values with spaces that lack quotes. F8 goes to the next problem.
 - Hides the values when you want to, for example when you share your screen.
 
-On Windows, the installer can link `.env` files to Kvasir. On a Mac, right-click the file and choose **Open With**.
+## Default app
+
+Kvasir can open code and text files when you double-click them, such as `.env`, `.ts`, `.js`, `.css` and `.json`. The whole list is in [`extensions.txt`](extensions.txt).
+
+**Windows:** the installer links the file types. If you have picked another program for a type before, Windows keeps that choice. Open the settings with Ctrl+Comma, choose **Make Kvasir the default app for code files**, and pick Kvasir in the window that opens.
+
+**Mac:** move Kvasir to Applications, open the settings with ⌘Comma and choose **Make Kvasir the default app for code files**. To a Mac, `.env` has no extension, so this also covers other files without one. To change a type back, select a file in Finder, choose **Get Info** and pick another app under **Open with**.
+
+Web pages, SVG images, Python files and files that Windows runs, such as `.bat` and `.reg`, keep the app they have. You can still choose Kvasir for them yourself.
 
 ## Formatting
 
@@ -38,7 +46,7 @@ Undo takes a format back in one step.
 Open the settings with Ctrl+Comma, or ⌘Comma on a Mac. The app remembers what you choose.
 
 - **Font:** choose any installed font with fixed width. To use a font file that is not installed, write its path as `font` in the settings file.
-- **Theme:** choose a dark or light theme, or make your own. The list shows each theme as you move through it.
+- **Theme:** choose Kvasir Dark, Kvasir Light, Aurora, Aquilora, Claude or Codex, or make your own. The list shows each theme as you move through it.
 - **Make a theme with an AI:** choose **Copy theme instructions for an AI**, paste the text to an AI and write what you want. Copy the answer and choose **Add theme from clipboard**. Kvasir tells you if a text colour is hard to read.
 - **Edit a theme yourself:** choose **Edit this theme as a file**. The colours change when you save.
 

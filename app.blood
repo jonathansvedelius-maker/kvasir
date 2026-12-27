@@ -4,9 +4,16 @@ namespace kvasir
 pub const TABS_H: f32 = 40.0
 pub const STATUS_H: f32 = 27.0
 pub const MAP_W: f32 = 84.0
+/// Width of the edge where the mouse takes hold of the scroll bar. The bar itself is thinner.
+pub const BAR_W: f32 = 14.0
+/// How long the scroll bar stays after scrolling, and how much of that it uses to fade away.
+priv const BAR_MS: u64 = 1100
+priv const FADE_MS: u64 = 300
+/// A trackpad sends many small steps. This much of them is one step of zoom or one row of a list.
+priv const NOTCH: f32 = 32.0
 /// Height of one line in the minimap.
 pub const MAP_LINE: f32 = 3.0
-pub const PANEL_ROWS: u64 = 10
+pub const PANEL_ROWS: u64 = 11
 pub const FONT_SIZE: f32 = 13.5
 
 /// What the loop has to do outside the app.
@@ -26,6 +33,7 @@ pub enum Fx {
     EditTheme
     PasteTheme
     SettingsFile
+    MakeDefault
     Quit
 }
 
@@ -36,7 +44,10 @@ pub enum Msg {
     Down { x: f32, y: f32, clicks: u32, shift: bool }
     Drag { x: f32, y: f32 }
     Release
-    Wheel { dx: f32, dy: f32, mods: ui.Mods }
+    /// The mouse came to the scroll bar or left it.
+    Near(bool)
+    /// `precise` is a trackpad, which sends its own smooth steps.
+    Wheel { dx: f32, dy: f32, precise: bool, mods: ui.Mods }
     Tab(u64)
     Close(u64)
     Pick(u64)
@@ -174,7 +185,7 @@ pub struct Row { label: str, hint: str, id: u64, score: u64 = 0 }
 pub enum Ask { None, Unsaved(u64), Changed(u64) }
 
 @derive(Copy, Eq)
-priv enum Grab { None, Text, Map }
+priv enum Grab { None, Text, Map, Bar }
 
 pub struct App {
     docs: Vec<Doc>
@@ -201,7 +212,7 @@ pub struct App {
     quitting: bool = false
     /// Close the tab once this save has worked.
     close_after: bool = false
-    /// The first two are the app's own.
+    /// The app's own come first, and the first two of them are Kvasir Dark and Kvasir Light.
     themes: Vec<Theme>
     theme: u64 = 0
     /// Font for code. Empty is the standard one.
@@ -229,6 +240,15 @@ pub struct App {
     note_ms: u64 = 0
     blink: u64 = 0
     grab: Grab = .None
+    /// Where on the scroll bar the mouse took hold, from the top of its handle.
+    grip: f32 = 0.0
+    /// The mouse is at the edge with the scroll bar.
+    near: bool = false
+    /// Time left until the scroll bar is gone, and how far it has widened for the mouse.
+    bar_ms: u64 = 0
+    bar_wide: f32 = 0.0
+    /// Trackpad movement that is not yet a whole `NOTCH`.
+    rest: f32 = 0.0
 }
 
 pub fn App.new() -> App {
@@ -258,6 +278,18 @@ pub fn App.say(mut a: App, text: str, bad: bool) {
     a.note = text.clone()
     a.note_bad = bad
     a.note_ms = if bad { 9000 } else { 4000 }
+}
+
+/// Tells how it went to become the default app. The numbers come from `kvasir_make_default`.
+pub fn App.default_made(mut a: App, result: u64) {
+    match result {
+        1 => a.say("Kvasir now opens your code files", false)
+        2 => a.say("Choose Kvasir for the file types you want in the window that opened", false)
+        3 => a.say("Install Kvasir with the setup file first, and let it open code files", true)
+        4 => a.say("Move Kvasir to the Applications folder first", true)
+        5 => a.say("Some file types were not changed. For those, use Get Info in Finder", true)
+        _ => a.say("The settings for default apps could not be opened", true)
+    }
 }
 
 // ---- Theme and font
@@ -319,6 +351,81 @@ pub fn App.max_y(a: App) -> f32 {
     if whole <= a.edit_h() { 0.0 } else { whole - a.edit_h() * 0.5 }
 }
 
+/// True at the edge where the scroll bar is. Text that fits in the window has none.
+pub fn App.on_bar(a: App, x: f32) -> bool { a.max_y() > 0.0 && x >= a.w - BAR_W }
+
+/// How visible the scroll bar is, from 0 to 1. It lies on top of the text and is gone when nobody needs it.
+pub fn App.bar_shown(a: App) -> f32 {
+    if a.max_y() <= 0.0 { return 0.0 }
+    std.num.min<f32>(a.bar_ms.to_f32() / FADE_MS.to_f32(), 1.0)
+}
+
+/// Top and height of the handle of the scroll bar.
+pub fn App.bar(a: App) -> (f32, f32) {
+    let h = a.edit_h()
+    let most = a.max_y()
+    if most <= 0.0 { return (0.0, h) }
+    let size = std.num.max<f32>(h * h / (most + h), 28.0)
+    ((h - size) * a.docs[a.tab].y / most, size)
+}
+
+priv fn App.bar_jump(mut a: App, y: f32) {
+    let (_, size) = a.bar()
+    let room = a.edit_h() - size
+    if room > 0.0 { a.scroll((y - a.grip) / room * a.max_y(), true) }
+}
+
+/// The furthest sideways scroll: to the end of the longest line on screen, with some room after it.
+priv fn App.max_x(a: App) -> f32 {
+    let t = a.tab
+    let first = std.num.min<u64>((a.docs[t].y / a.lh()).to_u64(), a.docs[t].buf.lines.len())
+    let last = std.num.min<u64>(first + a.page() + 2, a.docs[t].buf.lines.len())
+    let most: u64 = 0
+    for i in first..last { most = std.num.max<u64>(most, visual_col(a.docs[t].buf.lines[i], a.docs[t].buf.lines[i].len())) }
+    // The text of a problem stands after its line.
+    for p in a.docs[t].issues {
+        if p.line >= first && p.line < last { most = std.num.max<u64>(most, visual_col(a.docs[t].buf.lines[p.line], a.docs[t].buf.lines[p.line].len()) + 3 + p.text.len()) }
+    }
+    std.num.max<f32>((most.to_f32() + 4.0) * a.cw() - a.text_w(), 0.0)
+}
+
+/// Whole steps in `dy`. A trackpad saves up to one, a wheel always gives one.
+priv fn App.notches(mut a: App, dy: f32, precise: bool) -> f32 {
+    if dy == 0.0 { return 0.0 }
+    if !precise { return if dy > 0.0 { 1.0 } else { -1.0 } }
+    a.rest += dy
+    if a.rest.abs() < NOTCH { return 0.0 }
+    let n = if a.rest > 0.0 { 1.0 } else { -1.0 }
+    a.rest -= n * NOTCH
+    n
+}
+
+priv fn App.wheel(mut a: App, dx: f32, dy: f32, precise: bool, mods: ui.Mods) {
+    if !(a.ask is .None) { return }
+    if !(a.panel is .None || a.panel is .Find) {
+        let n = a.notches(dy, precise)
+        if n > 0.0 && a.pick + 1 < a.rows.len() { a.pick += 1 }
+        if n < 0.0 && a.pick > 0 { a.pick -= 1 }
+        return
+    }
+    if mods.cmd || mods.ctrl {
+        let n = a.notches(dy, precise)
+        if n != 0.0 { a.zoom(-n) }
+        return
+    }
+    let side = if mods.shift && dx == 0.0 { dy } else { dx }
+    let down = if mods.shift { 0.0 } else { dy }
+    // Fingers never move quite straight, so the larger direction decides.
+    if down.abs() >= side.abs() {
+        a.scroll(a.docs[a.tab].goal + down, precise)
+        return
+    }
+    let x = a.docs[a.tab].x
+    // The lines on screen can all be shorter than the place we are at. Then going right does nothing.
+    let most = if side > 0.0 { std.num.max<f32>(a.max_x(), x) } else { x }
+    a.docs[a.tab].x = std.num.max<f32>(std.num.min<f32>(x + side, most), 0.0)
+}
+
 /// First line in the minimap.
 pub fn App.map_from(a: App) -> u64 {
     let n = a.docs[a.tab].buf.lines.len().to_f32() * MAP_LINE
@@ -340,6 +447,7 @@ pub fn App.at(a: App, x: f32, y: f32) -> Pos {
 
 priv fn App.scroll(mut a: App, to: f32, jump: bool) {
     let y = std.num.max<f32>(std.num.min<f32>(to, a.max_y()), 0.0)
+    if y != a.docs[a.tab].goal { a.bar_ms = BAR_MS }
     a.docs[a.tab].goal = y
     if jump { a.docs[a.tab].y = y }
 }
@@ -372,6 +480,17 @@ pub fn App.tick(mut a: App, ms: u64) -> bool {
             a.note = ""
             live = true
         }
+    }
+    let held = a.near || a.grab is .Bar
+    if held { a.bar_ms = BAR_MS } else if a.bar_ms > 0 {
+        a.bar_ms = if a.bar_ms > ms { a.bar_ms - ms } else { 0 }
+        if a.bar_ms < FADE_MS { live = true }
+    }
+    let wide: f32 = if held { 1.0 } else { 0.0 }
+    if a.bar_wide != wide {
+        let step = ms.to_f32() / 120.0
+        a.bar_wide = if held { std.num.min<f32>(a.bar_wide + step, 1.0) } else { std.num.max<f32>(a.bar_wide - step, 0.0) }
+        live = true
     }
     let gap = a.docs[a.tab].goal - a.docs[a.tab].y
     if gap != 0.0 {
@@ -739,6 +858,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .EditTheme => a.fx.push(.EditTheme)
         .PasteTheme => a.fx.push(.PasteTheme)
         .SettingsFile => a.fx.push(.SettingsFile)
+        .MakeDefault => a.fx.push(.MakeDefault)
         .CopyThemeGuide => {
             a.fx.push(.Copy { text: theme_guide(a.themes[a.theme]) })
             a.say("Copied. Paste it to an AI and write what you want. Then copy the answer and choose Add theme from clipboard", false)
@@ -982,16 +1102,15 @@ pub fn App.update(mut a: App, move msg: Msg) {
                 a.reveal(false)
             }
             .Map => a.map_jump(y)
+            .Bar => a.bar_jump(y)
             .None => ()
         }
         .Release => a.grab = .None
-        .Wheel { dx, dy, mods } => {
-            if mods.cmd || mods.ctrl {
-                a.zoom(if dy < 0.0 { 1.0 } else { -1.0 })
-            } else if mods.shift || dx != 0.0 {
-                a.docs[a.tab].x = std.num.max<f32>(a.docs[a.tab].x + dx + (if mods.shift { dy } else { 0.0 }), 0.0)
-            } else { a.scroll(a.docs[a.tab].goal + dy, false) }
+        .Near(on) => {
+            a.near = on
+            if on { a.bar_ms = BAR_MS }
         }
+        .Wheel { dx, dy, precise, mods } => a.wheel(dx, dy, precise, mods)
         .Tab(i) => if i < a.docs.len() { a.show(i) }
         .Close(i) => if i < a.docs.len() { a.close(i) }
         .Pick(i) => {
@@ -1022,6 +1141,14 @@ priv fn App.map_jump(mut a: App, y: f32) {
 
 priv fn App.press(mut a: App, x: f32, y: f32, clicks: u32, shift: bool) {
     a.blink = 0
+    if a.on_bar(x) {
+        a.grab = .Bar
+        let (top, size) = a.bar()
+        // A click beside the handle brings the handle there.
+        a.grip = if y >= top && y < top + size { y - top } else { size * 0.5 }
+        a.bar_jump(y)
+        return
+    }
     if a.map_w() > 0.0 && x >= a.w - a.map_w() {
         a.grab = .Map
         a.map_jump(y)

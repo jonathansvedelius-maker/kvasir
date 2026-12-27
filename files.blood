@@ -187,6 +187,6 @@ pub fn App.perform(mut a: App, fx: Fx) needs { std.sys.Fs, ui.desktop.Host } {
         }
         .EditTheme => a.edit_theme()
         .SettingsFile => a.open_settings()
-        .Copy { .. } | .Paste | .PasteTheme | .Fonts | .Quit => ()
+        .Copy { .. } | .Paste | .PasteTheme | .Fonts | .MakeDefault | .Quit => ()
     }
 }

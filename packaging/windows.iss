@@ -31,8 +31,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "sv"; MessagesFile: "compiler:Languages\Swedish.isl"
 
 [CustomMessages]
-en.Link=Open .env files in Kvasir, and add "Open with Kvasir" to the right-click menu
-sv.Link=Öppna .env-filer i Kvasir och lägg till "Open with Kvasir" i högerklicksmenyn
+en.Link=Open code and text files in Kvasir, such as .env, .ts, .js and .css, and add "Open with Kvasir" to the right-click menu
+sv.Link=Öppna kod- och textfiler i Kvasir, till exempel .env, .ts, .js och .css, och lägg till "Open with Kvasir" i högerklicksmenyn
 
 [Tasks]
 Name: "link"; Description: "{cm:Link}"
@@ -42,6 +42,7 @@ Name: "desktop"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "..\dist\kvasir.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\associate.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\extensions.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "blood-notices.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

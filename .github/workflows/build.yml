@@ -41,6 +41,7 @@ jobs:
           blood check
           blood lint
           blood test
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging\associate_test.ps1
       - name: Build
         shell: pwsh
         run: |
@@ -61,10 +62,13 @@ jobs:
           $dir = "$env:LOCALAPPDATA\Programs\Kvasir"
           $link = (Get-Item "HKCU:\Software\Classes\Kvasir.env\shell\open\command").GetValue('')
           if ($link -ne "`"$dir\kvasir.exe`" `"%1`"") { throw "The .env link is wrong: $link" }
+          foreach ($ext in '.ts', '.js', '.css') {
+            if ((Get-Item "HKCU:\Software\Classes\$ext").GetValue('') -ne 'Kvasir.file') { throw "$ext is not linked" }
+          }
           python e2e.py "$dir\kvasir.exe" shots
           Start-Process "$dir\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
           Start-Sleep 3
-          if ((Test-Path "$dir\kvasir.exe") -or (Test-Path "HKCU:\Software\Classes\Kvasir.env")) { throw "The uninstaller left things behind" }
+          if ((Test-Path "$dir\kvasir.exe") -or (Test-Path "HKCU:\Software\Classes\Kvasir.env") -or (Test-Path "HKCU:\Software\Classes\Kvasir.file")) { throw "The uninstaller left things behind" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
