@@ -1,0 +1,224 @@
+namespace kvasir
+
+priv fn fresh() -> App {
+    let a = App.new()
+    a.home = "/cfg"
+    a
+}
+
+priv fn answer_text() -> str { "Here it is:\n```json\n{\"name\": \"Fjord Å\", \"type\": \"light\", \"colors\": {\"background\": \"#F0F4F8\", \"text\": \"#102030\", \"accent\": \"#005F87\"}}\n```\nEnjoy!" }
+
+test "the app's own themes are readable and survive a round trip" {
+    for t in own_themes() {
+        assert t.look.weak().is_empty()
+        assert contrast(t.look.text, t.look.raised) >= 4.5 && contrast(t.look.text, t.look.select) >= 4.5 && contrast(t.look.text, t.look.row) >= 4.5
+        let .Ok(back) = parse_theme(t.to_json()) else { assert false; return }
+        assert back.name == t.name && back.dark == t.dark && back.look == t.look
+    }
+}
+
+test "every colour has its own name and place" {
+    for i in 0..PARTS {
+        let l = look(true)
+        l.set(i, 0x123456)
+        for k in 0..PARTS { assert l.get(k) == (if k == i { 0x123456 } else { look(true).get(k) }) }
+        for k in 0..i { assert part(k).0 != part(i).0 }
+    }
+}
+
+test "contrast matches known values" {
+    assert (contrast(0x000000, 0xFFFFFF) - 21.0).abs() < 0.01
+    assert (contrast(0x777777, 0xFFFFFF) - 4.48).abs() < 0.01
+    assert ink_on(0xFFE000) == 0x000000 && ink_on(0xC9343B) == 0xFFFFFF
+}
+
+test "bad themes say what is wrong" {
+    for (text, want) in [
+        ("hello", "No theme found"),
+        ("{\"name\": \"A\", \"colors\": {\"text\": \"red\"}}", "\"text\" must be a colour"),
+        ("{\"colors\": {\"text\": \"#112233\"}}", "needs a \"name\""),
+        ("{\"name\": \"A\", \"type\": \"blue\", \"colors\": {}}", "\"type\" must be"),
+        ("{\"name\": \"A\"}", "no \"colors\""),
+        ("{\"name\": \"A\", \"colors\": {\"fg\": \"#112233\"}}", "none of the colours"),
+        ("{\n\"name\": \"A\",\n\"colors\": {\"text\" \"#112233\"}}", "Line 3"),
+    ] {
+        match parse_theme(text) {
+            .Ok(_) => assert false
+            .Err(why) => assert why.contains(want)
+        }
+    }
+}
+
+test "the instructions name every colour and hold a theme that can be read" {
+    let text = theme_guide(own_themes()[0])
+    for i in 0..PARTS { assert text.contains("- ${part(i).0}: ") }
+    assert parse_theme(text) is .Ok(_)
+}
+
+test "an answer from an AI becomes a theme that is kept" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        a.add_theme(answer_text())
+        assert a.themes.len() == 3 && a.theme == 2 && !a.is_dark()
+        assert a.look().bg == 0xF0F4F8 && a.look().button == 0x005F87 && a.look().line == look(false).line
+        // The same name again does not replace the first.
+        a.add_theme(answer_text())
+        assert a.themes.len() == 4 && a.themes[a.theme].name == "Fjord Å 2"
+        let b = fresh()
+        b.load_settings()
+        assert b.themes[b.theme].name == "Fjord Å 2" && b.look().bg == 0xF0F4F8
+        // A bad answer changes nothing.
+        b.add_theme("{\"name\": 1}")
+        assert b.note_bad && b.themes.len() == 4 && b.themes[b.theme].name == "Fjord Å 2"
+    }
+}
+
+test "a theme file is read again when it is saved, and an error keeps the colours" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        a.edit_theme()
+        let path = a.themes[a.theme].file.clone()
+        assert path == "/cfg/themes/my-theme.json" && a.docs[a.tab].path == path && a.look() == look(true)
+        std.sys.Fs.write(path, std.bytes.of_str("{\"name\": \"My theme\", \"colors\": {\"background\": \"#010203\"}}"))?
+        assert a.check_settings() && a.look().bg == 0x010203
+        std.sys.Fs.write(path, std.bytes.of_str("{\"name\": \"My theme\", \"colors\": {\"background\": \"#01020\"}}"))?
+        assert a.check_settings() && a.look().bg == 0x010203 && a.note_bad
+        // A new name in the file is still the same theme.
+        std.sys.Fs.write(path, std.bytes.of_str("{\"name\": \"Other name\", \"colors\": {\"background\": \"#0A0B0C\"}}"))?
+        assert a.check_settings() && a.look().bg == 0x0A0B0C && a.themes[a.theme].name == "Other name"
+    }
+}
+
+test "settings are kept and read back" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        assert !a.check_settings()
+        a.run(.ZoomIn)
+        a.run(.ToggleMinimap)
+        a.run(.ToggleTheme)
+        a.fonts = ["Alpha Mono", "Beta Mono"]
+        a.open_panel(.Font)
+        a.update(.Key { key: .Down, mods: ui.Mods {} })
+        assert a.face_now() == "Alpha Mono" && a.face.is_empty()
+        a.update(.Key { key: .Enter, mods: ui.Mods {} })
+        assert a.check_settings() && !a.check_settings()
+        let b = fresh()
+        b.load_settings()
+        assert b.font == 14.5 && !b.map && b.theme == 1 && b.face == "Alpha Mono"
+    }
+}
+
+test "the theme list shows a theme before it is chosen, and Escape goes back" {
+    let a = App.new()
+    a.open_panel(.Theme)
+    a.update(.Key { key: .Down, mods: ui.Mods {} })
+    assert !a.is_dark() && a.theme == 0
+    a.update(.Key { key: .Escape, mods: ui.Mods {} })
+    assert a.is_dark() && !a.unkept
+    a.open_panel(.Theme)
+    a.update(.Key { key: .Down, mods: ui.Mods {} })
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert !a.is_dark() && a.unkept
+}
+
+test "a settings file with an error is never written over" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        let raw = std.bytes.of_str("{\"theme\": \"Kvasir Light\",}")
+        std.sys.Fs.write("/cfg/settings.json", raw)?
+        let a = fresh()
+        a.load_settings()
+        assert a.settings_bad && a.note_bad
+        a.run(.ZoomIn)
+        a.keep_settings()
+        assert std.sys.Fs.read("/cfg/settings.json")? == raw.clone()
+        std.sys.Fs.write("/cfg/settings.json", std.bytes.of_str("{\"theme\": \"Kvasir Light\", \"fontSize\": 900}"))?
+        assert a.check_settings() && a.theme == 1 && a.font == 40.0
+    }
+}
+
+test "Ctrl or Command and comma opens the settings" {
+    let a = App.new()
+    a.update(.Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } })
+    assert a.panel == .Settings && a.rows.len() == SETTINGS.len && a.rows[0].hint == "Kvasir Dark"
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert a.fx.len() == 1 && a.fx[0] == .Themes
+}
+
+test "a theme that gets a new name is still the chosen one after a restart" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        a.edit_theme()
+        std.sys.Fs.write("/cfg/themes/my-theme.json", std.bytes.of_str("{\"name\": \"Renamed\", \"colors\": {\"background\": \"#010203\"}}"))?
+        a.finish_settings()
+        let b = fresh()
+        b.load_settings()
+        assert b.themes[b.theme].name == "Renamed" && b.look().bg == 0x010203 && !b.note_bad
+    }
+}
+
+test "a change in the settings file and one in the app are both kept" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        a.run(.ZoomIn)
+        a.keep_settings()
+        std.sys.Fs.write("/cfg/settings.json", std.bytes.of_str("{\"theme\": \"Kvasir Light\", \"font\": \"Beta Mono\", \"fontSize\": 14.5}"))?
+        a.run(.ToggleMinimap)
+        a.keep_settings()
+        let b = fresh()
+        b.load_settings()
+        assert b.theme == 1 && b.face == "Beta Mono" && b.font == 14.5 && !b.map
+        // An unfinished edit is left as it is.
+        let raw = std.bytes.of_str("{\"theme\": \"Kvasir Dark\", \"font\"")
+        std.sys.Fs.write("/cfg/settings.json", raw)?
+        a.run(.ZoomIn)
+        a.keep_settings()
+        assert std.sys.Fs.read("/cfg/settings.json")? == raw.clone() && a.note_bad
+    }
+}
+
+test "an open theme list is not changed by new files" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        a.add_theme(answer_text())
+        a.open_panel(.Theme)
+        assert a.pick == 2
+        std.sys.Fs.remove("/cfg/themes/fjord.json")?
+        std.sys.Fs.write("/cfg/settings.json", std.bytes.of_str("{\"theme\": \"Kvasir Light\"}"))?
+        assert !a.check_settings() && a.themes.len() == 3 && a.look().bg == 0xF0F4F8
+        a.update(.Key { key: .Escape, mods: ui.Mods {} })
+        assert a.check_settings() && a.themes.len() == 2 && a.theme == 1
+    }
+}
+
+test "a copy of a theme with the longest name can be read" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        let name = "abcdefghij".repeat(6)
+        let text = "{\"name\": \"$name\", \"colors\": {\"background\": \"#010203\"}}"
+        a.add_theme(text)
+        a.add_theme(text)
+        assert a.themes.len() == 4 && !a.note_bad && a.themes[a.theme].name.ends_with(" 2")
+    }
+}
+
+test "two themes with the same name are told apart, also after a restart" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        a.load_settings()
+        a.edit_theme()
+        std.sys.Fs.write("/cfg/themes/my-theme.json", std.bytes.of_str("{\"name\": \"Kvasir Dark\", \"colors\": {\"background\": \"#010203\"}}"))?
+        assert a.check_settings() && a.look().bg == 0x010203
+        a.finish_settings()
+        let b = fresh()
+        b.load_settings()
+        assert b.look().bg == 0x010203 && b.themes[b.theme].name == "Kvasir Dark (my-theme.json)" && !b.note_bad
+    }
+}

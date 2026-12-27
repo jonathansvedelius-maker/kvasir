@@ -5,10 +5,14 @@ namespace kvasir
 extern service FileSys {
     fn watch(stage: u64) -> u64 = "kvasir_watch_files"
     fn next(mut out: [u8]) -> u64 = "kvasir_next_file"
+    /// Names of the fonts with fixed width, one on each line.
+    fn fonts(mut out: [u8]) -> u64 = "kvasir_fonts"
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let a = App.new()
+    a.home = settings_home()
+    a.load_settings()
     for path in std.os.args() { a.open(path) }
     provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, FileSys } { run_window(move a) }
 }
@@ -37,6 +41,29 @@ pub fn code_face(mut sh: ui.Window) needs { ui.WindowHost } {
     for name in if mac() { ["SF Mono", "Menlo"] } else { ["Cascadia Mono", "Consolas"] } { if sh.font(CODE, name, 0) { return } }
 }
 
+/// Where settings and themes are kept. `KVASIR_CONFIG` names another folder.
+priv fn settings_home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("KVASIR_CONFIG") is .Some(dir) { return dir }
+    if mac() { return if std.sys.Env.var_non_empty("HOME") is .Some(dir) { "$dir/Library/Application Support/Kvasir" } else { "" } }
+    if std.sys.Env.var_non_empty("APPDATA") is .Some(dir) { "$dir\\Kvasir" } else { "" }
+}
+
+/// Sets the font for code. The text is laid out in a grid, so only fonts with fixed width work.
+priv fn App.set_face(mut a: App, mut sh: ui.Window, name: str) needs { ui.WindowHost } {
+    let ok = !name.is_empty() && sh.font(CODE, name, 0)
+    if ok {
+        let thin = sh.measure_text("iiiiiiiiii", 100.0, CODE, "")
+        let wide = sh.measure_text("WWWWWWWWWW", 100.0, CODE, "")
+        if (wide - thin).abs() > 2.0 {
+            ok = false
+            a.say("$name does not have a fixed width, so the standard font is used", true)
+        }
+    } else if !name.is_empty() { a.say("The font $name is not installed, so the standard font is used", true) }
+    if !ok { code_face(mut sh) }
+    let wide = sh.measure_text("0000000000", 100.0, CODE, "") / 1000.0
+    if wide > 0.2 { a.ratio = wide }
+}
+
 /// Where typed text goes, for accents, brackets and input methods.
 priv fn App.text_cursor(a: App) -> ui.ImeCursor {
     if !(a.ask is .None) { return ui.ImeCursor.inactive() }
@@ -49,23 +76,23 @@ priv fn App.text_cursor(a: App) -> ui.ImeCursor {
 fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock } {
     let _ = FileSys.watch(0)
     // On a Mac, `tabbed` gives Command+W to the tabs and `unified_toolbar` puts the window buttons level with them.
-    let sh = ui.Window.open(a.w, a.h, "Kvasir", if a.dark { .Dark } else { .Light }, ui.SurfaceMode.Standard { min_w_pt: 420.0, min_h_pt: 300.0, tabbed: mac(), unified_toolbar: mac() })
+    let sh = ui.Window.open(a.w, a.h, "Kvasir", if a.is_dark() { .Dark } else { .Light }, ui.SurfaceMode.Standard { min_w_pt: 420.0, min_h_pt: 300.0, tabbed: mac(), unified_toolbar: mac() })
     if !sh.is_open() { return 2 }
     defer sh.close()
     let _ = FileSys.watch(1)
-    code_face(mut sh)
-    let wide = sh.measure_text("0000000000", 100.0, CODE, "") / 1000.0
-    if wide > 0.2 { a.ratio = wide }
+    let face = a.face.clone()
+    a.set_face(mut sh, face)
     let w = ui.Scene.new<Msg>(a.w, a.h)
     let empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty)
     let active = frame(mut sh, mut w, mut a, false)
     let last = std.sys.Clock.now()
     let looked = last
-    let dark = a.dark
+    let dark = a.is_dark()
     let shown = ""
     let cursor = ui.ImeCursor.inactive()
     let dropped: [u8; 4096] = [0; 4096]
+    let names: [u8; 32768] = [0; 32768]
     loop {
         loop {
             let n = FileSys.next(mut dropped)
@@ -78,8 +105,8 @@ fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host
             let _ = sh.set_title(name)
             shown = move name
         }
-        if a.dark != dark {
-            dark = a.dark
+        if a.is_dark() != dark {
+            dark = a.is_dark()
             let _ = sh.set_theme(if dark { .Dark } else { .Light })
         }
         let wait: u64 = if a.moving() || active { 4 } else { 50 }
@@ -96,6 +123,7 @@ fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host
         if now - looked > 1_500_000_000 {
             looked = now
             a.check_disk()
+            if a.check_settings() { w.invalidate() }
             if a.note_ms > 0 { w.invalidate() }
         }
         while !a.fx.is_empty() {
@@ -103,9 +131,27 @@ fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host
             for fx in move todo { match fx {
                 .Copy { text } => if !sh.clipboard_write(text) { a.say("The clipboard is busy. Try again", true) }
                 .Paste => if sh.clipboard_read() is .Some(text) { a.paste(text) }
-                .Quit => return 0
+                .Quit => {
+                    a.finish_settings()
+                    return 0
+                }
+                .PasteTheme => if sh.clipboard_read() is .Some(text) { a.add_theme(text) } else { a.say("The clipboard has no text", true) }
+                .Fonts => {
+                    let n = FileSys.fonts(mut names)
+                    a.fonts.clear()
+                    if (try std.text.from_utf8_slice(names[0..n])).ok() is .Some(list) { for name in list.split("\n") { if !name.is_empty() { a.fonts.push(name.clone()) } } }
+                    a.fonts.sort()
+                    a.fonts.dedup()
+                    a.open_panel(.Font)
+                }
                 _ => a.perform(fx)
             } }
+            w.invalidate()
+        }
+        let want = a.face_now()
+        if want != face {
+            a.set_face(mut sh, want)
+            face = move want
             w.invalidate()
         }
         if mac() {

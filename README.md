@@ -33,11 +33,23 @@ Undo takes a format back in one step.
 - CSS, SCSS, JavaScript, TypeScript, Rust, Blood, C, C++, C#, Java, Go, Swift and Kotlin get new indentation from their brackets. Line breaks stay where they are.
 - Markdown and Diff have no formatter. In all other formats only spaces at the end of lines are removed.
 
+## Themes and fonts
+
+Open the settings with Ctrl+Comma, or ⌘Comma on a Mac. The app remembers what you choose.
+
+- **Font:** choose any installed font with fixed width. To use a font file that is not installed, write its path as `font` in the settings file.
+- **Theme:** choose a dark or light theme, or make your own. The list shows each theme as you move through it.
+- **Make a theme with an AI:** choose **Copy theme instructions for an AI**, paste the text to an AI and write what you want. Copy the answer and choose **Add theme from clipboard**. Kvasir tells you if a text colour is hard to read.
+- **Edit a theme yourself:** choose **Edit this theme as a file**. The colours change when you save.
+
+Settings and themes are JSON files in `%APPDATA%\Kvasir` on Windows and `~/Library/Application Support/Kvasir` on a Mac.
+
 ## Shortcuts
 
 | Action | Windows | Mac |
 |---|---|---|
 | All commands | F1 or Ctrl+Shift+P | F1 or ⇧⌘P |
+| Settings | Ctrl+Comma | ⌘Comma |
 | Open, save, save as | Ctrl+O, Ctrl+S, Ctrl+Shift+S | ⌘O, ⌘S, ⇧⌘S |
 | New tab, close tab | Ctrl+N, Ctrl+W | ⌘N, ⌘W |
 | Open the last closed tab again | Ctrl+Shift+T | ⇧⌘T |

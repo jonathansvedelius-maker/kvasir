@@ -38,3 +38,22 @@ uint64_t kvasir_next_file(uint8_t *out, size_t cap) {
         return 0;
     }
 }
+
+// Writes the names of the installed fonts with fixed width, one on each line, and returns the length.
+uint64_t kvasir_fonts(uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSFontManager *fonts = NSFontManager.sharedFontManager;
+        size_t used = 0;
+        for (NSString *family in fonts.availableFontFamilies) {
+            NSFont *font = [fonts fontWithFamily:family traits:0 weight:5 size:13];
+            if (!font.fixedPitch || [family hasPrefix:@"."]) continue;
+            const char *s = family.UTF8String;
+            size_t n = s ? strlen(s) : 0;
+            if (n == 0 || used + n + 1 > cap) continue;
+            memcpy(out + used, s, n);
+            out[used + n] = '\n';
+            used += n + 1;
+        }
+        return used;
+    }
+}

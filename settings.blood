@@ -1,0 +1,274 @@
+/// Settings and themes on disk.
+namespace kvasir
+
+priv fn App.settings_path(a: App) -> str { "${a.home}/settings.json" }
+priv fn App.themes_dir(a: App) -> str { "${a.home}/themes" }
+
+priv fn read_text(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    match read_file(path) {
+        .Ok(d) => .Ok(d.text.clone())
+        .Err(why) => .Err(why)
+    }
+}
+
+priv fn save_text(path: str, text: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Could not save ${file_name(path)}: ${kind.message()}"
+    }
+}
+
+/// Reads the theme files again and keeps the chosen theme. A file with an error keeps the colours it had.
+pub fn App.load_themes(mut a: App) needs { std.sys.Fs } {
+    if a.home.is_empty() { return }
+    let now = a.themes[a.theme].name.clone()
+    let file = a.themes[a.theme].file.clone()
+    let all = own_themes()
+    let bad = ""
+    let names: Vec<str> = []
+    if (try std.sys.Fs.list(a.themes_dir())).ok() is .Some(entries) { for e in entries { if !(e.kind is .Dir) && e.name.lower().ends_with(".json") { names.push(e.name.clone()) } } }
+    names.sort()
+    for name in names {
+        let path = "${a.themes_dir()}/$name"
+        let got: Result<Theme, str> = match read_text(path) {
+            .Ok(text) => parse_theme(text)
+            .Err(why) => .Err(why)
+        }
+        match move got {
+            .Ok(t) => {
+                t.file = path.clone()
+                // The settings know a theme by its name, so two cannot have the same.
+                let taken = false
+                for old in all { if old.name == t.name { taken = true } }
+                if taken { t.name = "${t.name} ($name)" }
+                all.push(move t)
+            }
+            .Err(why) => {
+                if bad.is_empty() || path == file { bad = "$name: $why" }
+                for i in 2..a.themes.len() {
+                    if a.themes[i].file == path {
+                        let old = a.themes[i]
+                        all.push(Theme { name: old.name.clone(), dark: old.dark, look: old.look.clone(), file: path.clone() })
+                    }
+                }
+            }
+        }
+    }
+    a.themes = move all
+    a.theme = 0
+    a.find_theme(now, file)
+    // The settings know the theme by its name.
+    if a.themes[a.theme].name != now { a.unkept = true }
+    a.theme_stamp = if a.themes[a.theme].file.is_empty() { no_stamp() } else { stamp(a.themes[a.theme].file).unwrap_or(no_stamp()) }
+    if !bad.is_empty() { a.say(bad, true) }
+}
+
+/// Chooses the theme from `file`, or else the one called `name`. Returns false when there is none.
+priv fn App.find_theme(mut a: App, name: str, file: str) -> bool {
+    for i in 0..a.themes.len() { if !file.is_empty() && a.themes[i].file == file { a.theme = i; return true } }
+    for i in 0..a.themes.len() { if a.themes[i].name == name { a.theme = i; return true } }
+    false
+}
+
+/// What the settings file holds.
+@derive(Eq)
+pub struct Kept { theme: str = "Kvasir Dark", face: str = "", font: f32 = FONT_SIZE, map: bool = true }
+
+priv fn App.values(a: App) -> Kept { Kept { theme: a.themes[a.theme].name.clone(), face: a.face.clone(), font: a.font, map: a.map } }
+
+/// Reads the settings file. Without one, everything has its standard value.
+pub fn App.load_settings(mut a: App) needs { std.sys.Fs } {
+    if a.home.is_empty() { return }
+    let path = a.settings_path()
+    a.unkept = false
+    a.settings_stamp = stamp(path).unwrap_or(no_stamp())
+    if a.settings_stamp == no_stamp() {
+        a.settings_bad = false
+        a.load_themes()
+        a.kept = a.values()
+        return
+    }
+    let text = match read_text(path) {
+        .Ok(t) => move t
+        .Err(why) => {
+            a.settings_bad = true
+            a.say(why, true)
+            return
+        }
+    }
+    let raw: [u8] = text
+    let theme = ""
+    let failed = try {
+        let c = std.json.Cursor.new(raw)
+        let name = c.str_or("theme", "Kvasir Dark")?
+        let face = c.str_or("font", "")?
+        let size = c.f64_or("fontSize", FONT_SIZE.to_f64())?
+        let map = c.bool_or("minimap", true)?
+        theme = move name
+        a.face = face.trim().clone()
+        a.font = std.num.max<f32>(std.num.min<f32>(size.to_f32(), 40.0), 8.0)
+        a.map = map
+        ""
+    } catch {
+        std.json.Bad { at, expected, .. } => "settings.json has an error. ${line_of(raw, at)}: expected $expected"
+    }
+    a.settings_bad = !failed.is_empty()
+    if a.settings_bad {
+        a.say(failed, true)
+        return
+    }
+    let was = a.themes[a.theme].name.clone()
+    let file = a.themes[a.theme].file.clone()
+    a.load_themes()
+    // The chosen theme may have got a new name in its file that the settings do not have yet.
+    let same = theme == was && !file.is_empty() && a.themes[a.theme].file == file
+    if !same { a.unkept = false }
+    if !same && !a.find_theme(theme, "") {
+        a.theme = 0
+        a.say("There is no theme called $theme", true)
+    }
+    a.theme_stamp = if a.themes[a.theme].file.is_empty() { no_stamp() } else { stamp(a.themes[a.theme].file).unwrap_or(no_stamp()) }
+    a.kept = a.values()
+}
+
+/// The file has changed since it was read, and so has something here. Takes the file and puts the changes from here on top.
+priv fn App.merge_settings(mut a: App) needs { std.sys.Fs } {
+    let old = a.kept.clone()
+    let mine = a.values()
+    let file = a.themes[a.theme].file.clone()
+    a.load_settings()
+    a.unkept = true
+    if a.settings_bad { return }
+    if mine.theme != old.theme { let _ = a.find_theme(mine.theme, file) }
+    if mine.face != old.face { a.face = mine.face.clone() }
+    if mine.font != old.font { a.font = mine.font }
+    if mine.map != old.map { a.map = mine.map }
+}
+
+/// Writes the settings when something in them has changed.
+pub fn App.keep_settings(mut a: App) needs { std.sys.Fs } {
+    if !a.unkept || a.home.is_empty() { return }
+    if stamp(a.settings_path()).unwrap_or(no_stamp()) != a.settings_stamp { a.merge_settings() }
+    a.unkept = false
+    if a.settings_bad {
+        a.say("settings.json has an error, so the change is not saved", true)
+        return
+    }
+    let text = "{\n  \"theme\": ${std.json.encode(a.themes[a.theme].name)},\n  \"font\": ${std.json.encode(a.face)},\n  \"fontSize\": ${a.font},\n  \"minimap\": ${a.map}\n}\n"
+    let _ = (try std.sys.Fs.make_dir_all(a.home)).ok()
+    let failed = save_text(a.settings_path(), text)
+    if !failed.is_empty() { a.say(failed, true) } else { a.kept = a.values() }
+    a.settings_stamp = stamp(a.settings_path()).unwrap_or(no_stamp())
+}
+
+/// Saves everything before the app quits, a new name in the file of the theme included.
+pub fn App.finish_settings(mut a: App) needs { std.sys.Fs } {
+    a.panel = .None
+    let _ = a.check_settings()
+    let _ = a.check_settings()
+    a.keep_settings()
+}
+
+/// Saves own changes and picks up changes that were made to the files. Returns true when the screen may be different.
+pub fn App.check_settings(mut a: App) -> bool needs { std.sys.Fs } {
+    // The rows of an open theme list point into the themes, so leave everything alone until it closes.
+    if a.home.is_empty() || a.panel is .Theme { return false }
+    if a.unkept {
+        a.keep_settings()
+        return true
+    }
+    if stamp(a.settings_path()).unwrap_or(no_stamp()) != a.settings_stamp {
+        a.load_settings()
+        return true
+    }
+    let file = a.themes[a.theme].file.clone()
+    if file.is_empty() { return false }
+    let now = stamp(file).unwrap_or(no_stamp())
+    if now == a.theme_stamp { return false }
+    a.load_themes()
+    true
+}
+
+pub fn App.open_settings(mut a: App) needs { std.sys.Fs } {
+    if a.home.is_empty() {
+        a.say("There is no folder for settings", true)
+        return
+    }
+    if a.settings_stamp == no_stamp() { a.unkept = true }
+    a.keep_settings()
+    a.open(a.settings_path())
+}
+
+/// Saves a theme as a new file and uses it. An older theme with the same name is kept.
+priv fn App.save_theme(mut a: App, move t: Theme) -> bool needs { std.sys.Fs } {
+    if a.home.is_empty() {
+        a.say("There is no folder for themes", true)
+        return false
+    }
+    a.load_themes()
+    let base = t.name.clone()
+    let n: u64 = 1
+    let path = ""
+    loop {
+        let taken = false
+        for old in a.themes { if old.name == t.name { taken = true } }
+        path = "${a.themes_dir()}/${slug(t.name)}.json"
+        if !taken && !(try std.sys.Fs.exists(path)).ok().unwrap_or(false) { break }
+        n += 1
+        // Room for the number within the 60 that a name may have.
+        t.name = "${base[..base.floor_char_boundary(std.num.min<u64>(base.len(), 54))].trim_end()} $n"
+    }
+    let _ = (try std.sys.Fs.make_dir_all(a.themes_dir())).ok()
+    let failed = save_text(path, t.to_json())
+    if !failed.is_empty() {
+        a.say(failed, true)
+        return false
+    }
+    a.load_themes()
+    if !a.find_theme(t.name, path) { return false }
+    a.use_theme(a.theme)
+    a.keep_settings()
+    a.theme_stamp = stamp(path).unwrap_or(no_stamp())
+    true
+}
+
+/// File name for a theme: small letters, digits and hyphens.
+priv fn slug(name: str) -> str {
+    let out = ""
+    let gap = false
+    for b in std.bytes.of_str(name.lower()) {
+        if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' {
+            if gap && !out.is_empty() { out.push("-") }
+            gap = false
+            out.push_byte(b)
+        } else { gap = true }
+    }
+    if out.is_empty() { "theme" } else { out }
+}
+
+/// Adds the theme in `text`, for example an answer from an AI.
+pub fn App.add_theme(mut a: App, text: str) needs { std.sys.Fs } {
+    match parse_theme(text) {
+        .Err(why) => a.say(why, true)
+        .Ok(t) => {
+            let weak = t.look.weak()
+            if !a.save_theme(move t) { return }
+            let name = a.themes[a.theme].name.clone()
+            let list = ""
+            for w in weak { list.push(if list.is_empty() { w.clone() } else { ", $w" }) }
+            if weak.is_empty() { a.say("$name is added and in use", false) } else { a.say("$name is in use, but hard to read in: $list", true) }
+        }
+    }
+}
+
+/// Opens the file of the theme in use. The app's own themes are copied first.
+pub fn App.edit_theme(mut a: App) needs { std.sys.Fs } {
+    if a.themes[a.theme].file.is_empty() {
+        let t = Theme { name: "My theme", dark: a.themes[a.theme].dark, look: a.themes[a.theme].look.clone() }
+        if !a.save_theme(move t) { return }
+    }
+    a.open(a.themes[a.theme].file.clone())
+    a.say("The colours change when you save this file", false)
+}

@@ -5,7 +5,7 @@ pub const MAX_FILE: u64 = 67_108_864
 
 priv fn same_path(a: str, b: str) -> bool { a.lower().replace("/", "\\") == b.lower().replace("/", "\\") }
 
-priv fn no_stamp() -> Stamp { Stamp {} }
+pub fn no_stamp() -> Stamp { Stamp {} }
 
 /// Follows symbolic links, so that saving changes the file and not the link.
 priv fn real(path: str) -> str needs { std.sys.Fs } {
@@ -20,12 +20,12 @@ priv fn real(path: str) -> str needs { std.sys.Fs } {
     at
 }
 
-priv fn stamp(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+pub fn stamp(path: str) -> Option<Stamp> needs { std.sys.Fs } {
     let .Some(s) = (try std.sys.Fs.stat(real(path))).ok() else { return .None }
     .Some(Stamp { len: s.len, time: s.modified.ns })
 }
 
-priv fn read_file(path: str) -> Result<Decoded, str> needs { std.sys.Fs } {
+pub fn read_file(path: str) -> Result<Decoded, str> needs { std.sys.Fs } {
     try {
         let from = real(path)
         let s = std.sys.Fs.stat(from)?
@@ -181,6 +181,12 @@ pub fn App.perform(mut a: App, fx: Fx) needs { std.sys.Fs, ui.desktop.Host } {
         }
         .Reload { tab } => a.reload(tab)
         .Reveal { path } => if (try ui.desktop.reveal_file(path)) is .Err(_) { a.say(if mac() { "Finder could not be opened" } else { "File Explorer could not be opened" }, true) }
-        .Copy { .. } | .Paste | .Quit => ()
+        .Themes => {
+            a.load_themes()
+            a.open_panel(.Theme)
+        }
+        .EditTheme => a.edit_theme()
+        .SettingsFile => a.open_settings()
+        .Copy { .. } | .Paste | .PasteTheme | .Fonts | .Quit => ()
     }
 }
