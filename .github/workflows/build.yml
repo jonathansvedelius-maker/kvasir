@@ -12,7 +12,6 @@ env:
 
 jobs:
   windows:
-    # Blood 0.0.25 refuses the headers of the newer images.
     runs-on: windows-2022
     timeout-minutes: 40
     env:
@@ -26,6 +25,12 @@ jobs:
           Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1" -MaximumRetryCount 5 -RetryIntervalSec 5
           & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+          # Blood 0.0.25 refuses the headers of the machine's newer Clang. The one in Visual Studio works.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $llvm = "$vs\VC\Tools\Llvm\x64\bin"
+          & "$llvm\clang.exe" --version
+          $llvm >> $env:GITHUB_PATH
+          "BLOOD_CC=$llvm\clang.exe" >> $env:GITHUB_ENV
       - name: Check and test
         shell: pwsh
         run: |
