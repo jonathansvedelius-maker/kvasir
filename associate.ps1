@@ -32,7 +32,8 @@ function Remove-Value([string]$Path, [string]$Name) {
     if ($empty) { $hive.DeleteSubKey($Path, $false) }
 }
 # .env files have a type of their own, with a name that says what they are.
-function Get-Type([string]$Extension) { if ($Extension -eq '.env') { 'Kvasir.env' } else { 'Kvasir.file' } }
+# So do .js files, because cscript and wscript read the script engine from the type.
+function Get-Type([string]$Extension) { switch ($Extension) { '.env' { 'Kvasir.env' } '.js' { 'Kvasir.js' } default { 'Kvasir.file' } } }
 
 if ($Remove) {
     foreach ($type in $types) {
@@ -46,7 +47,7 @@ if ($Remove) {
             if ($before) { Set-Value "Classes\$ext" '' $before } else { Remove-Value "Classes\$ext" '' }
         }
     }
-    foreach ($path in 'Classes\Kvasir.env', 'Classes\Kvasir.file', $menu, 'Kvasir') { $hive.DeleteSubKeyTree($path, $false) }
+    foreach ($path in 'Classes\Kvasir.env', 'Classes\Kvasir.js', 'Classes\Kvasir.file', $menu, 'Kvasir') { $hive.DeleteSubKeyTree($path, $false) }
     Remove-Value 'RegisteredApplications' 'Kvasir'
     Write-Host 'Kvasir is no longer linked to any files.'
 } else {
@@ -56,6 +57,9 @@ if ($Remove) {
     Set-Value 'Classes\Kvasir.env\shell\open\command' '' $run
     Set-Value 'Classes\Kvasir.file' '' 'Code file'
     Set-Value 'Classes\Kvasir.file\shell\open\command' '' $run
+    Set-Value 'Classes\Kvasir.js' '' 'JavaScript file'
+    Set-Value 'Classes\Kvasir.js\ScriptEngine' '' 'JScript'
+    Set-Value 'Classes\Kvasir.js\shell\open\command' '' $run
     # Puts Kvasir in Settings > Apps > Default apps.
     Set-Value 'Kvasir\Capabilities' 'ApplicationName' 'Kvasir'
     Set-Value 'Kvasir\Capabilities' 'ApplicationDescription' 'Code editor'

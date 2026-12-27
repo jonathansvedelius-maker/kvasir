@@ -11,6 +11,8 @@ priv const BAR_MS: u64 = 1100
 priv const FADE_MS: u64 = 300
 /// A trackpad sends many small steps. This much of them is one step of zoom or one row of a list.
 priv const NOTCH: f32 = 32.0
+/// The same for a wheel. One notch on Windows is 24.
+priv const WHEEL: f32 = 20.0
 /// Height of one line in the minimap.
 pub const MAP_LINE: f32 = 3.0
 pub const PANEL_ROWS: u64 = 11
@@ -379,7 +381,7 @@ priv fn App.bar_jump(mut a: App, y: f32) {
 priv fn App.max_x(a: App) -> f32 {
     let t = a.tab
     let first = std.num.min<u64>((a.docs[t].y / a.lh()).to_u64(), a.docs[t].buf.lines.len())
-    let last = std.num.min<u64>(first + a.page() + 2, a.docs[t].buf.lines.len())
+    let last = std.num.min<u64>(first + a.page() + 3, a.docs[t].buf.lines.len())
     let most: u64 = 0
     for i in first..last { most = std.num.max<u64>(most, visual_col(a.docs[t].buf.lines[i], a.docs[t].buf.lines[i].len())) }
     // The text of a problem stands after its line.
@@ -389,31 +391,37 @@ priv fn App.max_x(a: App) -> f32 {
     std.num.max<f32>((most.to_f32() + 4.0) * a.cw() - a.text_w(), 0.0)
 }
 
-/// Whole steps in `dy`. A trackpad saves up to one, a wheel always gives one.
+/// Whole steps in `dy`. Small movements add up to one. Windows does not say if they come from a touchpad.
 priv fn App.notches(mut a: App, dy: f32, precise: bool) -> f32 {
     if dy == 0.0 { return 0.0 }
-    if !precise { return if dy > 0.0 { 1.0 } else { -1.0 } }
+    let one = if precise { NOTCH } else { WHEEL }
+    if !precise && (mac() || dy.abs() >= one) {
+        a.rest = 0.0
+        return if dy > 0.0 { 1.0 } else { -1.0 }
+    }
+    if a.rest * dy < 0.0 { a.rest = 0.0 }
     a.rest += dy
-    if a.rest.abs() < NOTCH { return 0.0 }
-    let n = if a.rest > 0.0 { 1.0 } else { -1.0 }
-    a.rest -= n * NOTCH
-    n
+    let n = (a.rest.abs() / one).to_u64().to_f32()
+    let steps = if a.rest > 0.0 { n } else { -n }
+    a.rest -= steps * one
+    steps
 }
 
 priv fn App.wheel(mut a: App, dx: f32, dy: f32, precise: bool, mods: ui.Mods) {
     if !(a.ask is .None) { return }
     if !(a.panel is .None || a.panel is .Find) {
         let n = a.notches(dy, precise)
-        if n > 0.0 && a.pick + 1 < a.rows.len() { a.pick += 1 }
-        if n < 0.0 && a.pick > 0 { a.pick -= 1 }
+        let by = n.abs().to_u64()
+        if n > 0.0 && !a.rows.is_empty() { a.pick = std.num.min<u64>(a.pick + by, a.rows.len() - 1) }
+        if n < 0.0 { a.pick = if a.pick > by { a.pick - by } else { 0 } }
         return
     }
     if mods.cmd || mods.ctrl {
         let n = a.notches(dy, precise)
-        if n != 0.0 { a.zoom(-n) }
+        if n != 0.0 { a.zoom(if n > 0.0 { -1.0 } else { 1.0 }) }
         return
     }
-    let side = if mods.shift && dx == 0.0 { dy } else { dx }
+    let side = if mods.shift && dy.abs() > dx.abs() { dy } else { dx }
     let down = if mods.shift { 0.0 } else { dy }
     // Fingers never move quite straight, so the larger direction decides.
     if down.abs() >= side.abs() {
@@ -503,7 +511,11 @@ pub fn App.tick(mut a: App, ms: u64) -> bool {
 
 pub fn App.caret_on(a: App) -> bool { a.blink % 1060 < 560 }
 
-pub fn App.moving(a: App) -> bool { a.docs[a.tab].goal != a.docs[a.tab].y }
+/// True while something on screen moves or fades, so that it is drawn often enough.
+pub fn App.moving(a: App) -> bool {
+    let wide: f32 = if a.near || a.grab is .Bar { 1.0 } else { 0.0 }
+    a.docs[a.tab].goal != a.docs[a.tab].y || a.bar_wide != wide || (a.bar_ms > 0 && a.bar_ms < FADE_MS)
+}
 
 /// Brings every cache up to date. Runs before each frame, so drawing only reads.
 pub fn App.prepare(mut a: App) {
@@ -1072,6 +1084,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
                 _ => ()
             }
             .Text { text } => if text.lower() == "d" { a.answer(1) }
+            .Near(on) => a.near = on
+            .Release => a.grab = .None
             _ => ()
         }
         return

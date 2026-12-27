@@ -15,9 +15,10 @@ try {
     # Twice, because an update runs it again. The earlier choice must survive that.
     & "$dir\associate.ps1" -Root $root | Out-Null
     & "$dir\associate.ps1" -Root $root | Out-Null
-    foreach ($ext in '.ts', '.js', '.css', '.json') { Assert ((Get-Default "Classes\$ext") -eq 'Kvasir.file') "$ext opens in Kvasir" }
+    foreach ($ext in '.ts', '.css', '.json') { Assert ((Get-Default "Classes\$ext") -eq 'Kvasir.file') "$ext opens in Kvasir" }
     Assert ((Get-Default 'Classes\.env') -eq 'Kvasir.env') '.env opens in Kvasir'
     Assert ((Get-Default 'Classes\Kvasir.file\shell\open\command') -eq "`"$dir\kvasir.exe`" `"%1`"") 'the command is right'
+    Assert ((Get-Default 'Classes\.js') -eq 'Kvasir.js' -and (Get-Default 'Classes\Kvasir.js\ScriptEngine') -eq 'JScript') '.js opens in Kvasir and keeps its script engine'
     Assert ((Get-Default 'Classes\.bat') -eq 'batfile') '.bat still runs'
     Assert ($null -eq (Get-Default 'Classes\.py')) '.py is not taken over'
     $k = $hive.OpenSubKey("$root\Kvasir\Capabilities\FileAssociations")
@@ -25,7 +26,7 @@ try {
     $k.Close()
     & "$dir\associate.ps1" -Root $root -Remove | Out-Null
     Assert ((Get-Default 'Classes\.css') -eq 'Other.css') 'the earlier program is back after removal'
-    foreach ($path in 'Classes\.ts', 'Classes\Kvasir.file', 'Kvasir', 'RegisteredApplications') {
+    foreach ($path in 'Classes\.ts', 'Classes\Kvasir.file', 'Classes\Kvasir.js', 'Kvasir', 'RegisteredApplications') {
         $k = $hive.OpenSubKey("$root\$path"); Assert ($null -eq $k) "$path is gone after removal"
     }
     Write-Host 'PASS'

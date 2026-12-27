@@ -30,7 +30,7 @@ Kvasir can open code and text files when you double-click them, such as `.env`, 
 
 **Mac:** move Kvasir to Applications, open the settings with ⌘Comma and choose **Make Kvasir the default app for code files**. To a Mac, `.env` has no extension, so this also covers other files without one. To change a type back, select a file in Finder, choose **Get Info** and pick another app under **Open with**.
 
-Web pages, SVG images, Python files and files that Windows runs, such as `.bat` and `.reg`, keep the app they have. You can still choose Kvasir for them yourself.
+Web pages, SVG images, Python files and files that Windows runs, such as `.bat` and `.reg`, keep the app they have. You can still choose Kvasir for them yourself. Double-clicking a `.js` file opens it in Kvasir, and `cscript` can still run it.
 
 ## Formatting
 

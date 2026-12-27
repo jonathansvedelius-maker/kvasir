@@ -187,3 +187,48 @@ test "a trackpad moves through a list, and a pinch of movement does not zoom" {
     for _i in 0..16u64 { w.input_with(mut a, .Wheel { x: 450.0, y: 200.0, dx: 1.0, dy: 8.0, precise: true }, draw, on) }
     assert a.pick == 4 && a.docs[0].goal == 0.0
 }
+
+test "a fast swipe through a list turns when the fingers turn" {
+    let a = tall(400)
+    let none = ui.Mods {}
+    a.run(.Palette)
+    for _i in 0..5u64 { a.update(.Wheel { dx: 0.0, dy: 100.0, precise: true, mods: none }) }
+    let far = a.pick
+    assert far >= 14
+    for _i in 0..8u64 { a.update(.Wheel { dx: 0.0, dy: -10.0, precise: true, mods: none }) }
+    assert a.pick < far
+}
+
+test "a touchpad on Windows sends small steps that add up" {
+    if mac() { return }
+    let a = tall(400)
+    let none = ui.Mods {}
+    a.run(.Palette)
+    for _i in 0..12u64 { a.update(.Wheel { dx: 0.0, dy: 2.0, precise: false, mods: none }) }
+    assert a.pick == 1
+    a.update(.Wheel { dx: 0.0, dy: 24.0, precise: false, mods: none })
+    assert a.pick == 2
+}
+
+test "Shift and a swipe down scrolls sideways" {
+    let a = tall(400)
+    a.w = 900.0
+    a.h = 600.0
+    a.docs[0].buf.lines[0] = "x".repeat(1000)
+    a.update(.Wheel { dx: -1.5, dy: 20.0, precise: true, mods: ui.Mods { shift: true } })
+    assert a.docs[0].x == 20.0 && a.docs[0].goal == 0.0
+}
+
+test "the scroll bar fades although a question came up while the mouse was on it" {
+    let a = tall(400)
+    a.w = 900.0
+    a.h = 600.0
+    a.update(.Near(true))
+    a.update(.Text { text: "x" })
+    a.run(.CloseTab)
+    assert !(a.ask is .None)
+    a.update(.Near(false))
+    assert !a.near
+    for _i in 0..20u64 { a.tick(100) }
+    assert a.bar_shown() == 0.0 && !a.moving()
+}

@@ -42,7 +42,12 @@ pub fn App.load_themes(mut a: App) needs { std.sys.Fs } {
                 t.file = path.clone()
                 // The settings know a theme by its name, so two cannot have the same.
                 let taken = false
-                for old in all { if old.name == t.name { taken = true } }
+                for i in 0..all.len() {
+                    if all[i].name == t.name {
+                        // Themes that came with a later version give way, so an update never changes the chosen one.
+                        if i >= 2 && i < own { all[i].name = "${t.name} (built in)" } else { taken = true }
+                    }
+                }
                 if taken { t.name = "${t.name} ($name)" }
                 all.push(move t)
             }

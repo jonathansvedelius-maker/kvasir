@@ -241,3 +241,20 @@ test "the themes that come with the app are in the list and kept by name" {
         assert b.themes[b.theme].name == "Aurora" && b.look().bg == 0x131A2B && b.is_dark()
     }
 }
+
+test "a theme of your own keeps its name when the app gets one with the same" {
+    provide { std.sys.MemFs } {
+        let a = fresh()
+        std.sys.Fs.make_dir_all("/cfg/themes")?
+        std.sys.Fs.write("/cfg/themes/claude.json", std.bytes.of_str("{\"name\": \"Claude\", \"colors\": {\"background\": \"#010203\"}}"))?
+        std.sys.Fs.write("/cfg/settings.json", std.bytes.of_str("{\"theme\": \"Claude\"}"))?
+        a.load_settings()
+        assert a.look().bg == 0x010203 && a.themes[a.theme].name == "Claude" && !a.note_bad
+        assert a.themes[4].name == "Claude (built in)" && a.themes[4].file.is_empty()
+        a.use_theme(4)
+        a.keep_settings()
+        let b = fresh()
+        b.load_settings()
+        assert b.theme == 4
+    }
+}
