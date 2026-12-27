@@ -61,3 +61,36 @@ uint64_t kvasir_next_file(uint8_t *out, size_t cap) {
     }
     return 0;
 }
+
+struct names {
+    uint8_t *out;
+    size_t cap;
+    size_t used;
+};
+
+static int CALLBACK add_font(const LOGFONTW *f, const TEXTMETRICW *m, DWORD type, LPARAM p) {
+    (void)m;
+    struct names *n = (struct names *)p;
+    // Names with @ are for vertical text. Raster fonts cannot be drawn by DirectWrite.
+    if ((f->lfPitchAndFamily & 3) != FIXED_PITCH || type == RASTER_FONTTYPE) return 1;
+    if (f->lfFaceName[0] == L'@' || f->lfCharSet == SYMBOL_CHARSET) return 1;
+    char name[LF_FACESIZE * 4];
+    int len = WideCharToMultiByte(CP_UTF8, 0, f->lfFaceName, -1, name, sizeof(name), NULL, NULL);
+    if (len < 2 || n->used + (size_t)len > n->cap) return 1;
+    name[len - 1] = '\n';
+    memcpy(n->out + n->used, name, (size_t)len);
+    n->used += (size_t)len;
+    return 1;
+}
+
+// Writes the names of the installed fonts with fixed width, one on each line, and returns the length.
+// A name can come more than once.
+uint64_t kvasir_fonts(uint8_t *out, size_t cap) {
+    struct names n = { out, cap, 0 };
+    LOGFONTW all = { .lfCharSet = DEFAULT_CHARSET };
+    HDC dc = GetDC(NULL);
+    if (!dc) return 0;
+    EnumFontFamiliesExW(dc, &all, add_font, (LPARAM)&n, 0);
+    ReleaseDC(NULL, dc);
+    return n.used;
+}

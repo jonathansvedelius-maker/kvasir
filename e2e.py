@@ -4,7 +4,7 @@
 
 Messages are posted to the test window alone. The keyboard and other windows are not used.
 """
-import ctypes, os, struct, subprocess, sys, tempfile, time, zlib
+import ctypes, json, os, struct, subprocess, sys, tempfile, time, zlib
 from ctypes import wintypes as w
 
 u, g, k = ctypes.windll.user32, ctypes.windll.gdi32, ctypes.windll.kernel32
@@ -14,7 +14,7 @@ for fn, args, res in [
     (g.CreateCompatibleDC, [w.HDC], w.HDC), (g.CreateCompatibleBitmap, [w.HDC, ctypes.c_int, ctypes.c_int], w.HBITMAP),
     (g.SelectObject, [w.HDC, w.HGDIOBJ], w.HGDIOBJ), (u.PrintWindow, [w.HWND, w.HDC, w.UINT], w.BOOL),
     (g.GetDIBits, [w.HDC, w.HBITMAP, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT], ctypes.c_int),
-    (g.DeleteObject, [w.HGDIOBJ], w.BOOL), (g.DeleteDC, [w.HDC], w.BOOL), (u.ReleaseDC, [w.HWND, w.HDC], ctypes.c_int),
+    (g.GetPixel, [w.HDC, ctypes.c_int, ctypes.c_int], w.DWORD), (g.DeleteObject, [w.HGDIOBJ], w.BOOL), (g.DeleteDC, [w.HDC], w.BOOL), (u.ReleaseDC, [w.HWND, w.HDC], ctypes.c_int),
     (k.OpenProcess, [w.DWORD, w.BOOL, w.DWORD], w.HANDLE), (k.GetProcessTimes, [w.HANDLE] + [ctypes.c_void_p] * 4, w.BOOL),
 ]:
     fn.argtypes, fn.restype = args, res
@@ -92,7 +92,43 @@ CHAR, KEYDOWN, CLOSE = 0x102, 0x100, 0x10
 exe = os.path.abspath(sys.argv[1])
 out = sys.argv[2] if len(sys.argv) > 2 else None
 
+
+
+def pixel(h, x, y):
+    """The colour at a point of the window, counted from its top left corner."""
+    r = w.RECT()
+    u.GetWindowRect(h, ctypes.byref(r))
+    dc = u.GetWindowDC(h)
+    mem = g.CreateCompatibleDC(dc)
+    bmp = g.CreateCompatibleBitmap(dc, r.right - r.left, r.bottom - r.top)
+    g.SelectObject(mem, bmp)
+    u.PrintWindow(h, mem, 2)
+    c = g.GetPixel(mem, x, y)
+    g.DeleteObject(bmp), g.DeleteDC(mem), u.ReleaseDC(h, dc)
+    return "%02X%02X%02X" % (c & 255, c >> 8 & 255, c >> 16 & 255)
+
+
+def middle(h):
+    r = w.RECT()
+    u.GetWindowRect(h, ctypes.byref(r))
+    return pixel(h, (r.right - r.left) // 2, (r.bottom - r.top) * 3 // 4)
+
+
+def press(h, key):
+    u.PostMessageW(h, KEYDOWN, key, 1)
+    time.sleep(0.25)
+
+
+def write_text(h, text):
+    for c in text:
+        u.PostMessageW(h, CHAR, ord(c), 1)
+    time.sleep(0.25)
+
+
 with tempfile.TemporaryDirectory() as d:
+    # The test has its own settings folder and never touches the user's.
+    config = os.path.join(d, "config")
+    os.environ["KVASIR_CONFIG"] = config
     name = os.path.join(d, ".env")
     before = "\ufeff# demo\r\nPORT=3000\r\nNAME=\"Å ä ö\"\r\n\r\nLAST=1".encode("utf-8")
     open(name, "wb").write(before)
@@ -174,4 +210,57 @@ with tempfile.TemporaryDirectory() as d:
         until(lambda: title(h) == "släpp.json - Kvasir", "a file dropped on the window opens")
     finally:
         p.kill()
+    # Themes and settings.
+    themes = os.path.join(config, "themes")
+    os.makedirs(themes)
+    mine, kept = os.path.join(themes, "test.json"), os.path.join(config, "settings.json")
+    theme = lambda color: '{"name": "Test", "type": "dark", "colors": {"background": "%s"}}' % color
+    with open(mine, "w") as f:
+        f.write(theme("#203040"))
+    with open(kept, "w") as f:
+        f.write('{"theme": "Test", "font": "Consolas", "fontSize": 18}')
+    p = subprocess.Popen([exe])
+    try:
+        h = window(p.pid)
+        until(lambda: middle(h) == "203040", "the theme in the settings is used from the start")
+        with open(mine, "w") as f:
+            f.write(theme("#402030"))
+        until(lambda: middle(h) == "402030", "a saved theme file changes the colours at once")
+        press(h, 0x70)
+        write_text(h, "change theme")
+        press(h, 0x0D)
+        time.sleep(0.4)
+        if out:
+            shot(h, os.path.join(out, "real-themes.png"))
+        write_text(h, "kvasir light")
+        press(h, 0x0D)
+        until(lambda: middle(h) == "FCFAF8", "a theme from the list is used")
+        until(lambda: json.load(open(kept, encoding="utf-8"))["theme"] == "Kvasir Light", "the choice is kept")
+        now = json.load(open(kept, encoding="utf-8"))
+        assert now["font"] == "Consolas" and now["fontSize"] == 18, now
+        press(h, 0x70)
+        write_text(h, "change font")
+        press(h, 0x0D)
+        time.sleep(0.4)
+        if out:
+            shot(h, os.path.join(out, "real-fonts.png"))
+        write_text(h, "courier new")
+        press(h, 0x0D)
+        until(lambda: json.load(open(kept, encoding="utf-8"))["font"] == "Courier New", "a font from the list is used and kept")
+    finally:
+        p.kill()
+    if os.environ.get("CI"):
+        # Only on a build machine, because this replaces what is on the clipboard.
+        subprocess.run("clip", input="Here you are:\n" + theme("#0A2A1A").replace("Test", "From AI"), text=True, check=True)
+        p = subprocess.Popen([exe])
+        try:
+            h = window(p.pid)
+            time.sleep(0.5)
+            press(h, 0x70)
+            write_text(h, "add theme")
+            press(h, 0x0D)
+            until(lambda: middle(h) == "0A2A1A", "a theme is added from the clipboard")
+            assert os.path.exists(os.path.join(themes, "from-ai.json"))
+        finally:
+            p.kill()
 print("PASS")

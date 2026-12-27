@@ -36,6 +36,25 @@ until_title ".env - Kvasir" "Command+W closes the tab and not the window"
 press 'keystroke "p" using {command down, shift down}'
 screencapture -x "$out/mac-palette.png" || true
 press 'key code 53'
+printf 'Here you are:\n{"name": "From AI", "type": "light", "colors": {"background": "#F0F4F8"}}\n' | pbcopy
+press 'keystroke "," using command down'
+screencapture -x "$out/mac-settings.png" || true
+press 'keystroke "add theme"'
+press 'key code 36'
+kept="$HOME/Library/Application Support/Kvasir"
+for _ in $(seq 20); do grep -qs '"theme": "From AI"' "$kept/settings.json" && break; sleep 0.25; done
+grep -q '"theme": "From AI"' "$kept/settings.json" && [[ -f "$kept/themes/from-ai.json" ]] || { echo "FAIL the theme from the clipboard"; exit 1; }
+echo "ok   Command+comma opens the settings, and a theme is added from the clipboard"
+press 'keystroke "," using command down'
+press 'keystroke "change font"'
+press 'key code 36'
+sleep 0.5
+screencapture -x "$out/mac-fonts.png" || true
+press 'keystroke "menlo"'
+press 'key code 36'
+for _ in $(seq 20); do grep -qs '"font": "Menlo"' "$kept/settings.json" && break; sleep 0.25; done
+grep -q '"font": "Menlo"' "$kept/settings.json" || { echo "FAIL the font"; exit 1; }
+echo "ok   a font from the list is used and kept"
 press 'keystroke "q" using command down'
 for _ in $(seq 40); do pgrep -x kvasir >/dev/null || { echo "ok   Command+Q quits"; echo PASS; exit 0; }; sleep 0.25; done
 echo "FAIL Command+Q"

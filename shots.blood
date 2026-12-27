@@ -2,7 +2,7 @@
 namespace kvasir
 
 fn shot(mut a: App, w_pt: f32, h_pt: f32, out: str) -> bool needs { ui.WindowHost } {
-    let sh = ui.Window.open(w_pt, h_pt, "shot", if a.dark { .Dark } else { .Light }, ui.SurfaceMode.Headless)
+    let sh = ui.Window.open(w_pt, h_pt, "shot", if a.is_dark() { .Dark } else { .Light }, ui.SurfaceMode.Headless)
     if !sh.is_open() { return false }
     defer sh.close()
     code_face(mut sh)
@@ -47,15 +47,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/find.png") && ok
         a.update(.Key { key: .Escape, mods: ui.Mods {} })
         a.run(.Palette)
-        a.dark = false
+        a.theme = 1
         ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/palette.png") && ok
         a.update(.Key { key: .Escape, mods: ui.Mods {} })
         a.show(2)
         ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/light.png") && ok
-        a.dark = true
+        a.theme = 0
         a.update(.Text { text: " " })
         a.close(2)
         ok = kvasir.shot(mut a, 760.0, 560.0, "$dir/ask.png") && ok
+        a.update(.Answer(2))
+        a.show(1)
+        a.run(.Settings)
+        ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/settings.png") && ok
+        ok = kvasir.shot(mut a, 460.0, 640.0, "$dir/settings-small.png") && ok
     }
     if ok { 0 } else { 1 }
 }

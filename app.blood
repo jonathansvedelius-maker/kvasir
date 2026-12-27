@@ -7,6 +7,7 @@ pub const MAP_W: f32 = 84.0
 /// Height of one line in the minimap.
 pub const MAP_LINE: f32 = 3.0
 pub const PANEL_ROWS: u64 = 10
+pub const FONT_SIZE: f32 = 13.5
 
 /// What the loop has to do outside the app.
 @derive(Eq, Show)
@@ -19,6 +20,12 @@ pub enum Fx {
     Paste
     Reveal { path: str }
     Reload { tab: u64 }
+    /// Look the themes or fonts up, then show the list.
+    Themes
+    Fonts
+    EditTheme
+    PasteTheme
+    SettingsFile
     Quit
 }
 
@@ -159,7 +166,7 @@ pub fn Doc.prepare(mut d: Doc, from: u64, n: u64) {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Panel { None, Find, Palette, Lang, Encoding, GoTo }
+pub enum Panel { None, Find, Palette, Lang, Encoding, GoTo, Settings, Theme, Font }
 
 pub struct Row { label: str, hint: str, id: u64, score: u64 = 0 }
 
@@ -194,10 +201,23 @@ pub struct App {
     quitting: bool = false
     /// Close the tab once this save has worked.
     close_after: bool = false
-    dark: bool = true
+    /// The first two are the app's own.
+    themes: Vec<Theme>
+    theme: u64 = 0
+    /// Font for code. Empty is the standard one.
+    face: str = ""
+    fonts: Vec<str> = []
+    /// Folder for settings and themes. Empty means that nothing is kept.
+    home: str = ""
+    /// Something in the settings has changed and is not on disk yet.
+    unkept: bool = false
+    /// The settings file has an error, so it must not be written over.
+    settings_bad: bool = false
+    settings_stamp: Stamp = Stamp {}
+    theme_stamp: Stamp = Stamp {}
     map: bool = true
     mask: bool = false
-    font: f32 = 13.5
+    font: f32 = FONT_SIZE
     /// Width of one character at 1 pt.
     ratio: f32 = 0.586
     w: f32 = 1100.0
@@ -210,7 +230,7 @@ pub struct App {
 }
 
 pub fn App.new() -> App {
-    let a = App { docs: [], input: Buffer.from_text(""), with: Buffer.from_text("") }
+    let a = App { docs: [], themes: own_themes(), input: Buffer.from_text(""), with: Buffer.from_text("") }
     a.add_blank()
     a
 }
@@ -236,6 +256,39 @@ pub fn App.say(mut a: App, text: str, bad: bool) {
     a.note = text.clone()
     a.note_bad = bad
     a.note_ms = if bad { 9000 } else { 4000 }
+}
+
+// ---- Theme and font
+
+/// The theme on screen. While the list is open it is the one that is marked there.
+pub fn App.theme_now(a: App) -> u64 { if a.panel is .Theme && a.pick < a.rows.len() { a.rows[a.pick].id } else { a.theme } }
+pub fn App.look(a: App) -> Look { a.themes[a.theme_now()].look.clone() }
+pub fn App.is_dark(a: App) -> bool { a.themes[a.theme_now()].dark }
+
+/// The font on screen, chosen the same way.
+pub fn App.face_now(a: App) -> str {
+    if a.panel is .Font && a.pick < a.rows.len() {
+        let id = a.rows[a.pick].id
+        return if id == 0 { "" } else { a.fonts[id - 1].clone() }
+    }
+    a.face.clone()
+}
+
+pub fn App.use_theme(mut a: App, i: u64) {
+    a.theme = i
+    a.theme_stamp = Stamp {}
+    a.unkept = true
+}
+
+/// The value next to a row in the settings panel.
+priv fn App.setting(a: App, c: Cmd) -> str {
+    match c {
+        .PickTheme => a.themes[a.theme].name.clone()
+        .PickFont => if a.face.is_empty() { "Standard" } else { a.face.clone() }
+        .ZoomReset => "Now ${a.font} pt"
+        .ToggleMinimap => if a.map { "On" } else { "Off" }
+        _ => c.shown(mac()).1
+    }
 }
 
 // ---- Measures
@@ -372,6 +425,8 @@ pub fn App.open_panel(mut a: App, p: Panel) {
     }
     a.input = Buffer.from_text("")
     a.list()
+    if p is .Theme { for i in 0..a.rows.len() { if a.rows[i].id == a.theme { a.pick = i } } }
+    if p is .Font { for i in 0..a.rows.len() { if a.rows[i].id > 0 && a.fonts[a.rows[i].id - 1] == a.face { a.pick = i } } }
     if p is .Lang { for i in 0..a.rows.len() { if a.rows[i].id == a.docs[a.tab].lang { a.pick = i } } }
 }
 
@@ -393,6 +448,18 @@ priv fn App.list(mut a: App) {
         .Encoding => for i in 0..ENCODINGS.len {
             let name = ENCODINGS[i].label()
             if fuzzy(name, typed) is .Some(score) { rows.push(Row { label: move name, hint: if ENCODINGS[i] == a.docs[a.tab].encoding { "Current" } else { "" }, id: i, score }) }
+        }
+        .Settings => for i in 0..SETTINGS.len {
+            let name = SETTINGS[i].info().0
+            if fuzzy(name, typed) is .Some(score) { rows.push(Row { label: move name, hint: a.setting(SETTINGS[i]), id: i, score }) }
+        }
+        .Theme => for i in 0..a.themes.len() {
+            if fuzzy(a.themes[i].name, typed) is .Some(score) { rows.push(Row { label: a.themes[i].name.clone(), hint: if i == a.theme { "Current" } else if a.themes[i].dark { "Dark" } else { "Light" }, id: i, score }) }
+        }
+        .Font => for i in 0..a.fonts.len() + 1 {
+            let name = if i == 0 { "Standard" } else { a.fonts[i - 1].clone() }
+            let now = if i == 0 { a.face.is_empty() } else { a.fonts[i - 1] == a.face }
+            if fuzzy(name, typed) is .Some(score) { rows.push(Row { label: move name, hint: if now { "Current" } else { "" }, id: i, score }) }
         }
         _ => ()
     }
@@ -486,6 +553,12 @@ priv fn App.accept(mut a: App) {
     a.panel = .None
     match was {
         .Palette => a.run(COMMANDS[id])
+        .Settings => a.run(SETTINGS[id])
+        .Theme => a.use_theme(id)
+        .Font => {
+            a.face = if id == 0 { "" } else { a.fonts[id - 1].clone() }
+            a.unkept = true
+        }
         .Lang => {
             a.docs[a.tab].lang = id
         }
@@ -652,9 +725,22 @@ pub fn App.run(mut a: App, c: Cmd) {
         }
         .ZoomIn => a.zoom(1.0)
         .ZoomOut => a.zoom(-1.0)
-        .ZoomReset => a.zoom(13.5 - a.font)
-        .ToggleTheme => a.dark = !a.dark
-        .ToggleMinimap => a.map = !a.map
+        .ZoomReset => a.zoom(FONT_SIZE - a.font)
+        .ToggleTheme => a.use_theme(if a.is_dark() { 1 } else { 0 })
+        .ToggleMinimap => {
+            a.map = !a.map
+            a.unkept = true
+        }
+        .Settings => a.open_panel(.Settings)
+        .PickTheme => a.fx.push(.Themes)
+        .PickFont => a.fx.push(.Fonts)
+        .EditTheme => a.fx.push(.EditTheme)
+        .PasteTheme => a.fx.push(.PasteTheme)
+        .SettingsFile => a.fx.push(.SettingsFile)
+        .CopyThemeGuide => {
+            a.fx.push(.Copy { text: theme_guide(a.themes[a.theme]) })
+            a.say("Copied. Paste it to an AI and write what you want. Then copy the answer and choose Add theme from clipboard", false)
+        }
         .CopyPath => if a.docs[t].path.is_empty() { a.say("Save the file first", false) } else { a.fx.push(.Copy { text: a.docs[t].path.clone() }) }
         .Reveal => if a.docs[t].path.is_empty() { a.say("Save the file first", false) } else { a.fx.push(.Reveal { path: a.docs[t].path.clone() }) }
         .Quit => a.quit()
@@ -695,6 +781,7 @@ priv fn App.zoom(mut a: App, by: f32) {
     let line = a.docs[a.tab].y / a.lh()
     a.font = std.num.max<f32>(std.num.min<f32>(a.font + by, 40.0), 8.0)
     a.scroll(line * a.lh(), true)
+    a.unkept = true
 }
 
 /// Copies the selection, or the whole line when nothing is selected.

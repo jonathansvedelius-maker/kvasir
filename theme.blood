@@ -1,9 +1,10 @@
-/// Colours for the dark and the light theme.
+/// Themes: the two that come with the app, and reading and writing theme files.
 namespace kvasir
 
+@derive(Eq)
 pub struct Look {
     bg: u32, bar: u32, raised: u32, line: u32, row: u32
-    text: u32, soft: u32, faint: u32, accent: u32, select: u32, warn: u32
+    text: u32, soft: u32, faint: u32, accent: u32, select: u32, warn: u32, button: u32
     keyword: u32, string: u32, number: u32, kind: u32, function: u32, property: u32
     comment: u32, sign: u32, variable: u32, added: u32, removed: u32
 }
@@ -12,18 +13,235 @@ pub fn look(dark: bool) -> Look {
     if dark {
         Look {
             bg: 0x141216, bar: 0x0E0D10, raised: 0x211E24, line: 0x2C2830, row: 0x1B181E
-            text: 0xE9E4E0, soft: 0xA69DA6, faint: 0x6B636D, accent: 0xE5484D, select: 0x4A2A33, warn: 0xE9A23B
+            text: 0xE9E4E0, soft: 0xA69DA6, faint: 0x6B636D, accent: 0xE5484D, select: 0x4A2A33, warn: 0xE9A23B, button: 0xC9343B
             keyword: 0xFF7B7F, string: 0xA9CF8E, number: 0xF0AD6D, kind: 0x7CCBD0, function: 0xF0CE7E, property: 0x92BDF0
             comment: 0x867D89, sign: 0xAAA1AB, variable: 0xD7A6E6, added: 0x7FCB8B, removed: 0xFF7B7F
         }
     } else {
         Look {
             bg: 0xFCFAF8, bar: 0xF1EDEA, raised: 0xFFFFFF, line: 0xE2DBD7, row: 0xF5F1EE
-            text: 0x231F24, soft: 0x645B64, faint: 0x9A9099, accent: 0xC92A34, select: 0xF6D3D3, warn: 0xA86400
+            text: 0x231F24, soft: 0x645B64, faint: 0x9A9099, accent: 0xC92A34, select: 0xF6D3D3, warn: 0xA46100, button: 0xC9343B
             keyword: 0xBE1E2D, string: 0x3E7220, number: 0x9A5200, kind: 0x0B6E78, function: 0x7D5A00, property: 0x1F5FAF
             comment: 0x756B75, sign: 0x5F5660, variable: 0x8437A0, added: 0x2B7A3C, removed: 0xBE1E2D
         }
     }
+}
+
+pub const PARTS: u64 = 23
+
+/// The name of a colour in theme files, and what it is for.
+pub fn part(i: u64) -> (str, str) {
+    match i {
+        0 => ("background", "Behind the text, and the open tab")
+        1 => ("bars", "The tab bar and the status bar")
+        2 => ("panels", "Search, menus and dialogs")
+        3 => ("borders", "Thin lines, and buttons under the mouse")
+        4 => ("currentLine", "The line with the caret. Close to background")
+        5 => ("text", "Normal text")
+        6 => ("dimText", "Status bar text, icons and hints")
+        7 => ("faintText", "Line numbers. May be weaker than other text")
+        8 => ("accent", "The caret, the mark on the open tab and the chosen row")
+        9 => ("selection", "Behind selected text. The text must stay readable on it")
+        10 => ("warning", "Problems in .env files, errors and search hits")
+        11 => ("button", "The main button in a dialog")
+        12 => ("keyword", "Keywords such as if, return and class")
+        13 => ("string", "Text in quotes")
+        14 => ("number", "Numbers and constants")
+        15 => ("type", "Types and classes")
+        16 => ("function", "Names of functions")
+        17 => ("property", "Keys in .env and JSON, and properties")
+        18 => ("comment", "Comments. Calmer than the code but readable")
+        19 => ("punctuation", "Brackets, commas and operators")
+        20 => ("variable", "Variables and parameters")
+        21 => ("added", "Added lines in a diff")
+        _ => ("removed", "Removed lines in a diff")
+    }
+}
+
+pub fn Look.get(l: Look, i: u64) -> u32 {
+    match i {
+        0 => l.bg
+        1 => l.bar
+        2 => l.raised
+        3 => l.line
+        4 => l.row
+        5 => l.text
+        6 => l.soft
+        7 => l.faint
+        8 => l.accent
+        9 => l.select
+        10 => l.warn
+        11 => l.button
+        12 => l.keyword
+        13 => l.string
+        14 => l.number
+        15 => l.kind
+        16 => l.function
+        17 => l.property
+        18 => l.comment
+        19 => l.sign
+        20 => l.variable
+        21 => l.added
+        _ => l.removed
+    }
+}
+
+pub fn Look.set(mut l: Look, i: u64, c: u32) {
+    match i {
+        0 => l.bg = c
+        1 => l.bar = c
+        2 => l.raised = c
+        3 => l.line = c
+        4 => l.row = c
+        5 => l.text = c
+        6 => l.soft = c
+        7 => l.faint = c
+        8 => l.accent = c
+        9 => l.select = c
+        10 => l.warn = c
+        11 => l.button = c
+        12 => l.keyword = c
+        13 => l.string = c
+        14 => l.number = c
+        15 => l.kind = c
+        16 => l.function = c
+        17 => l.property = c
+        18 => l.comment = c
+        19 => l.sign = c
+        20 => l.variable = c
+        21 => l.added = c
+        _ => l.removed = c
+    }
+}
+
+pub struct Theme {
+    name: str
+    dark: bool
+    look: Look
+    /// Empty for the themes that come with the app.
+    file: str = ""
+}
+
+pub fn own_themes() -> Vec<Theme> {
+    [Theme { name: "Kvasir Dark", dark: true, look: look(true) }, Theme { name: "Kvasir Light", dark: false, look: look(false) }]
+}
+
+priv fn hex(c: u32) -> str {
+    let out = "#"
+    let digits = "0123456789ABCDEF"
+    for i in 0..6u32 {
+        let d = ((c >> (20 - i * 4)) & 15).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+/// Reads `#RRGGBB`, with or without the number sign.
+pub fn parse_color(text: str) -> Option<u32> {
+    let s = if text.starts_with("#") { text[1..].clone() } else { text.clone() }
+    if s.len() != 6 { return .None }
+    let c: u32 = 0
+    for b in std.bytes.of_str(s.lower()) {
+        let d = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None }
+        c = c * 16 + d.to_u32()
+    }
+    .Some(c)
+}
+
+pub fn Theme.to_json(t: Theme) -> str {
+    let out = "{\n  \"name\": ${std.json.encode(t.name)},\n  \"type\": \"${if t.dark { "dark" } else { "light" }}\",\n  \"colors\": {\n"
+    for i in 0..PARTS { out.push("    \"${part(i).0}\": \"${hex(t.look.get(i))}\"${if i + 1 < PARTS { "," } else { "" }}\n") }
+    out.push("  }\n}\n")
+    out
+}
+
+/// Reads a theme. Text around the JSON is skipped, so a whole answer from an AI works.
+/// Colours that are left out come from the dark or light theme of the app.
+pub fn parse_theme(text: str) -> Result<Theme, str> {
+    let raw: [u8] = text
+    if raw.len() > 200_000 { return .Err("The text is too long to be a theme") }
+    let from: u64 = 0
+    while from < raw.len() && raw[from] != '{' { from += 1 }
+    let to = raw.len()
+    while to > from && raw[to - 1] != '}' { to -= 1 }
+    if from >= to { return .Err("No theme found. A theme is JSON that starts with {") }
+    try {
+        let c = std.json.Cursor.new(raw[from..to])
+        let name = c.str_or("name", "")?.trim().clone()
+        if name.is_empty() || name.len() > 60 { return .Err("The theme needs a \"name\" of at most 60 characters") }
+        for b in std.bytes.of_str(name) { if b < 32 { return .Err("The name of the theme has characters that cannot be used") } }
+        let kind = c.str_or("type", "dark")?
+        if kind != "dark" && kind != "light" { return .Err("\"type\" must be \"dark\" or \"light\"") }
+        let t = Theme { name, dark: kind == "dark", look: look(kind == "dark") }
+        let .Some(colors) = c.opt_field("colors")? else { return .Err("The theme has no \"colors\"") }
+        let button = false
+        let used: u64 = 0
+        for i in 0..PARTS {
+            let key = part(i).0
+            let .Some(value) = colors.opt_str(key)? else { continue }
+            let .Some(rgb) = parse_color(value.trim()) else { return .Err("\"$key\" must be a colour like #1A2B3C") }
+            t.look.set(i, rgb)
+            used += 1
+            if key == "button" { button = true }
+        }
+        if used == 0 { return .Err("The theme has none of the colours that Kvasir uses") }
+        if !button { t.look.button = t.look.accent }
+        .Ok(move t)
+    } catch {
+        std.json.Bad { at, expected, .. } => .Err("The theme is not valid JSON. ${line_of(raw[from..to], at)}: expected $expected")
+    }
+}
+
+pub fn line_of(raw: [u8], at: u64) -> str {
+    let n: u64 = 1
+    for i in 0..std.num.min<u64>(at, raw.len()) { if raw[i] == '\n' { n += 1 } }
+    "Line $n"
+}
+
+priv fn light(c: u32) -> f32 {
+    let sum: f32 = 0.0
+    for (shift, weight) in [(16u32, 0.2126f32), (8u32, 0.7152f32), (0u32, 0.0722f32)] {
+        let v = ((c >> shift) & 255).to_f32() / 255.0
+        sum += weight * (if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) })
+    }
+    sum
+}
+
+/// Contrast between two colours, from 1 to 21, the way WCAG counts it.
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let x = light(a)
+    let y = light(b)
+    (std.num.max<f32>(x, y) + 0.05) / (std.num.min<f32>(x, y) + 0.05)
+}
+
+/// Text colours that are hard to read on the background.
+pub fn Look.weak(l: Look) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..PARTS {
+        let name = part(i).0
+        if i == 5 || i == 6 || i == 10 || i >= 12 { if contrast(l.get(i), l.bg) < 4.5 { out.push(name) } }
+    }
+    out
+}
+
+/// Black or white, whichever is easier to read on `c`.
+pub fn ink_on(c: u32) -> u32 { if contrast(c, 0xFFFFFF) >= 4.5 || contrast(c, 0xFFFFFF) > contrast(c, 0x000000) { 0xFFFFFF } else { 0x000000 } }
+
+pub fn darker(c: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] { out = out | ((((c >> shift) & 255) * 9 / 10) << shift) }
+    out
+}
+
+/// Everything an AI needs to make a theme. The user writes the wish at the end.
+pub fn theme_guide(t: Theme) -> str {
+    let out = "Make a colour theme for the code editor Kvasir.\n\nAnswer with one JSON object in a code block, in the format of the example below. I copy your answer and choose \"Add theme from clipboard\" in Kvasir.\n\nRules:\n- \"name\" is a short name for the theme, at most 60 characters.\n- \"type\" is \"dark\" or \"light\" and must match the background.\n- Every colour is written as #RRGGBB. No transparency, colour names or comments.\n- Include all $PARTS colours, with exactly these keys.\n- text, dimText, warning, and every colour from keyword to removed need a contrast of at least 4.5:1 against background.\n- text also needs a contrast of at least 4.5:1 against panels, selection and currentLine.\n- keyword, string, number, type, function, property, comment and variable must be easy to tell apart.\n\nWhat each colour is for:\n"
+    for i in 0..PARTS {
+        let (name, use_for) = part(i)
+        out.push("- $name: $use_for\n")
+    }
+    out.push("\nExample, the theme I use now:\n```json\n${t.to_json()}```\n\nThe theme I want: ")
+    out
 }
 
 pub fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }

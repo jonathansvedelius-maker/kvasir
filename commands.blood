@@ -11,6 +11,7 @@ pub enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleTheme, ToggleMinimap
     CopyPath, Reveal, Quit
     Reopen, FindWord, GoBracket, JoinLines, LineBelow, LineAbove
+    Settings, PickTheme, PickFont, EditTheme, CopyThemeGuide, PasteTheme, SettingsFile
     /// Goes to a tab by its place, counted from 0. The last one also answers to 9.
     GoTab(u64)
 }
@@ -19,13 +20,17 @@ pub enum Cmd {
 pub fn mac() -> bool { std.os.macos() }
 
 /// Order in the command palette.
-pub const COMMANDS: [Cmd; 46] = [
+pub const COMMANDS: [Cmd; 53] = [
     .Open, .Save, .SaveAs, .SaveAll, .New, .CloseTab, .Format, .Find, .Replace, .GoTo,
     .Comment, .Duplicate, .DeleteLine, .MoveUp, .MoveDown, .SortLines, .TrimEnds, .Upper, .Lower,
     .PickLang, .PickEncoding, .ToggleEol, .NextIssue, .ToggleMask, .ToggleTheme, .ToggleMinimap,
     .ZoomIn, .ZoomOut, .ZoomReset, .Undo, .Redo, .Cut, .Copy, .Paste, .SelectAll,
-    .NextTab, .PrevTab, .Reopen, .FindWord, .GoBracket, .JoinLines, .LineBelow, .LineAbove, .CopyPath, .Reveal, .Quit,
+    .NextTab, .PrevTab, .Reopen, .FindWord, .GoBracket, .JoinLines, .LineBelow, .LineAbove, .CopyPath, .Reveal,
+    .Settings, .PickTheme, .PickFont, .EditTheme, .CopyThemeGuide, .PasteTheme, .SettingsFile, .Quit,
 ]
+
+/// Rows of the settings panel.
+pub const SETTINGS: [Cmd; 10] = [.PickTheme, .PickFont, .ZoomIn, .ZoomOut, .ZoomReset, .ToggleMinimap, .CopyThemeGuide, .PasteTheme, .EditTheme, .SettingsFile]
 
 /// Name and shortcut on Windows.
 pub fn Cmd.info(c: Cmd) -> (str, str) {
@@ -80,6 +85,13 @@ pub fn Cmd.info(c: Cmd) -> (str, str) {
         .LineBelow => ("New line below", "Ctrl+Enter")
         .LineAbove => ("New line above", "Ctrl+Shift+Enter")
         .GoTab(_) => ("Go to tab", "Ctrl+1 to 9")
+        .Settings => ("Settings", "Ctrl+,")
+        .PickTheme => ("Change theme", "")
+        .PickFont => ("Change font", "")
+        .EditTheme => ("Edit this theme as a file", "")
+        .CopyThemeGuide => ("Copy theme instructions for an AI", "")
+        .PasteTheme => ("Add theme from clipboard", "")
+        .SettingsFile => ("Open the settings file", "")
     }
 }
 
@@ -118,6 +130,7 @@ pub fn keymap(key: ui.KeyIn, m: ui.Mods) -> Option<Cmd> { if mac() { keymap_mac(
 priv fn shared(c: u8, shift: bool) -> Option<Cmd> {
     if c == '+' || c == '=' { return .Some(.ZoomIn) }
     if c == '-' || c == '_' { return .Some(.ZoomOut) }
+    if c == ',' { return .Some(.Settings) }
     // On many keyboards, the Swedish one among them, the slash is Shift+7.
     if c == '/' || c == '\'' || (shift && c == '7') { return .Some(.Comment) }
     if shift {
