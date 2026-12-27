@@ -125,6 +125,15 @@ def write_text(h, text):
     time.sleep(0.25)
 
 
+def settings(path):
+    """The settings on disk, or nothing in the moment when the app is writing them."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (PermissionError, json.JSONDecodeError):
+        return {}
+
+
 with tempfile.TemporaryDirectory() as d:
     # The test has its own settings folder and never touches the user's.
     config = os.path.join(d, "config")
@@ -235,8 +244,8 @@ with tempfile.TemporaryDirectory() as d:
         write_text(h, "kvasir light")
         press(h, 0x0D)
         until(lambda: middle(h) == "FCFAF8", "a theme from the list is used")
-        until(lambda: json.load(open(kept, encoding="utf-8"))["theme"] == "Kvasir Light", "the choice is kept")
-        now = json.load(open(kept, encoding="utf-8"))
+        until(lambda: settings(kept).get("theme") == "Kvasir Light", "the choice is kept")
+        now = settings(kept)
         assert now["font"] == "Consolas" and now["fontSize"] == 18, now
         press(h, 0x70)
         write_text(h, "change font")
@@ -246,7 +255,7 @@ with tempfile.TemporaryDirectory() as d:
             shot(h, os.path.join(out, "real-fonts.png"))
         write_text(h, "courier new")
         press(h, 0x0D)
-        until(lambda: json.load(open(kept, encoding="utf-8"))["font"] == "Courier New", "a font from the list is used and kept")
+        until(lambda: settings(kept).get("font") == "Courier New", "a font from the list is used and kept")
     finally:
         p.kill()
     if os.environ.get("CI"):
