@@ -2,10 +2,8 @@ A code editor for Windows and Mac that opens `.env` files directly.
 
 New in this version:
 
-- Large files open faster on Windows, where it was measured. A `.ts` file of 30 MB took 0.35 seconds instead of 0.51.
-- What you type while Kvasir starts is no longer lost.
-- **Switch light or dark theme** shows all themes.
-- Kvasir checks an `.env` file with more than 10,000 lines when you press F8, and not all the time.
+- Markdown files can be shown as a page, with headings, lists, tables and links. Choose **Show page** at the bottom of the window, or press Ctrl+Shift+V (⇧⌘V on a Mac). Escape goes back to the text.
+- Stronger colours for code in Kvasir Dark, Kvasir Light and Aurora.
 
 **Windows 10 and 11:** download the `setup.exe` file and run it. It needs no administrator rights. The app is not signed, so Windows may warn you. Choose **More info**, then **Run anyway**.
 

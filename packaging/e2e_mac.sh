@@ -82,6 +82,20 @@ line=$(grep -n Z "$d/tall.txt" | cut -d: -f1)
 [[ "${line:-0}" -gt 40 ]] || { echo "FAIL the trackpad did not scroll down: line ${line:-none}"; exit 1; }
 echo "ok   a trackpad scrolls down although it also moves sideways"
 
+printf '# Kvasir\n\nText with **bold**, *slanted* and `code`.\n\n- [x] done\n- a [link](https://example.com)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n' > "$d/note.md"
+open -a "$app" "$d/note.md"
+until_title "note.md - Kvasir" "a Markdown file opens"
+press 'keystroke "v" using {command down, shift down}'
+sleep 1
+screencapture -x "$out/mac-page.png" || true
+press 'keystroke "x"'
+until_title "note.md - Kvasir" "typing on the page does not change the text"
+press 'key code 53'
+press 'keystroke "x"'
+until_title "• note.md - Kvasir" "Escape goes back to the text, which can be edited"
+press 'keystroke "s" using command down'
+until_title "note.md - Kvasir" "the Markdown file is saved"
+
 press 'keystroke "," using command down'
 press 'keystroke "make kvasir"'
 press 'key code 36'

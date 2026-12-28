@@ -186,6 +186,40 @@ priv fn folder(path: str) -> Option<str> {
     if i > 1 { .Some(path[..i - 1].clone()) } else { .None }
 }
 
+/// Opens an address in the browser, or a file next to this one in a tab.
+priv fn App.follow_out(mut a: App, link: str) needs { std.sys.Fs, ui.desktop.Host } {
+    let low = link.lower()
+    if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") {
+        if (try ui.desktop.open_url(link)) is .Err(_) { a.say("The link could not be opened", true) }
+        return
+    }
+    if near_path(a.docs[a.tab].path, link) is .Some(path) {
+        if (try std.sys.Fs.exists(path)).ok().unwrap_or(false) { a.open(path) } else { a.say("There is no file called $link", true) }
+    } else { a.say("Kvasir does not open this kind of link", true) }
+}
+
+/// The file that a link names, seen from the file it stands in. Only links that start from there count:
+/// one to another computer or drive must not be opened because of a click in a text.
+pub fn near_path(from: str, link: str) -> Option<str> {
+    let bytes: [u8] = link
+    let name = link[..std.bytes.find_byte(bytes, 0, bytes.len(), '#')].clone().replace("%20", " ")
+    if name.is_empty() || name.starts_with("/") || name.contains("\\") || name.contains(":") || name.contains("%") { return .None }
+    let line = if from.contains("\\") { "\\" } else { "/" }
+    // A file from the command line can have a path that starts in the working folder, which is "" here.
+    let loose = !from.is_empty() && !from.starts_with("/") && !from.starts_with("\\") && !from.contains(":")
+    let at = folder(from)
+    if loose && (at is .None || at == .Some(".")) { at = .Some("") }
+    for part in name.split("/") {
+        if part.is_empty() || part == "." { continue }
+        let .Some(dir) = at else { return .None }
+        let above = loose && (dir.is_empty() || dir == ".." || dir.ends_with("/..") || dir.ends_with("\\.."))
+        at = if part != ".." || above {
+            .Some(if dir.is_empty() { part.clone() } else { "$dir$line$part" })
+        } else if loose { .Some(folder(dir).unwrap_or("")) } else { folder(dir) }
+    }
+    if at == .Some("") { .None } else { at }
+}
+
 /// Does the queued work that touches files or shows a system dialog.
 pub fn App.perform(mut a: App, fx: Fx) needs { std.sys.Fs, ui.desktop.Host } {
     match fx {
@@ -214,6 +248,7 @@ pub fn App.perform(mut a: App, fx: Fx) needs { std.sys.Fs, ui.desktop.Host } {
         }
         .Reload { tab } => a.reload(tab)
         .Reveal { path } => if (try ui.desktop.reveal_file(path)) is .Err(_) { a.say(if mac() { "Finder could not be opened" } else { "File Explorer could not be opened" }, true) }
+        .Follow { link } => a.follow_out(link)
         .Themes => {
             a.load_themes()
             a.open_panel(.Theme)

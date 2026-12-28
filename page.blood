@@ -1,0 +1,870 @@
+/// Markdown as a page to read: headings, lists, tables and links in place of the marks.
+namespace kvasir
+
+/// The widest that the text on a page gets. Longer lines are hard to read.
+pub const PAGE_W: f32 = 760.0
+pub const SLANT: u8 = 17
+priv const BOLD: u8 = 2
+/// How far a mark is searched for its other half, so that a long line stays quick.
+priv const REACH: u64 = 4000
+
+/// Text with one look.
+pub struct Bit { text: str, bold: bool = false, slant: bool = false, code: bool = false, gone: bool = false, link: str = "" }
+
+@derive(Copy, Eq, Show)
+pub enum Part { Text, Head(u64), Item, Code, Rule, Table }
+
+@derive(Copy, Eq, Show)
+pub enum Tick { None, Open, Done }
+
+pub struct Block {
+    part: Part
+    /// The line in the file where it starts.
+    line: u64
+    raw: str = ""
+    bits: Vec<Bit> = []
+    /// How many lists and quotes it is inside.
+    depth: u64 = 0
+    quote: u64 = 0
+    /// The number of a numbered item. Empty for a dot.
+    mark: str = ""
+    tick: Tick = .None
+    /// Language and lines of code.
+    hint: str = ""
+    code: Vec<str> = []
+    rows: Vec<Vec<Vec<Bit>>> = []
+}
+
+@derive(Copy, Eq)
+pub enum Ink { Text, Soft, Link, Tone(syntax.Tone) }
+
+pub struct Piece { x: f32, y: f32, w: f32, h: f32, text: str, face: u8, size: f32, ink: Ink, link: str }
+
+@derive(Copy, Eq)
+pub enum Shape { Back, Chip, Bar, Rule, Under, Strike, Dot, Open, Done }
+
+@derive(Copy)
+pub struct Form { x: f32, y: f32, w: f32, h: f32, shape: Shape }
+
+/// A page with a place for everything on it.
+pub struct Page {
+    made: bool = false
+    rev: u64 = 0
+    w: f32 = 0.0
+    size: f32 = 0.0
+    ratio: f32 = 0.0
+    h: f32 = 0.0
+    pieces: Vec<Piece> = []
+    forms: Vec<Form> = []
+    /// Where the lines of the file and the headings are.
+    lines: Vec<(u64, f32)> = []
+    heads: Vec<(str, f32)> = []
+}
+
+// ---- Reading
+
+/// Takes up to `most` quote marks from the start of a line. Returns how many there were, and where the rest starts.
+priv fn quotes(line: str, most: u64) -> (u64, u64) {
+    let s: [u8] = line
+    let n: u64 = 0
+    let at: u64 = 0
+    while n < most {
+        let p = skip_space(s, at)
+        if p >= s.len() || s[p] != '>' || p - at > 3 { break }
+        n += 1
+        at = p + 1
+        if at < s.len() && s[at] == ' ' { at += 1 }
+    }
+    (n, at)
+}
+
+priv fn run_len(s: [u8], from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s[i] == s[from] { i += 1 }
+    i - from
+}
+
+/// A line of only `-`, `*` or `_`, three or more.
+priv fn is_rule(text: str) -> bool {
+    let s: [u8] = text
+    if s.len() == 0 || (s[0] != '-' && s[0] != '*' && s[0] != '_') { return false }
+    let n: u64 = 0
+    for c in s { if c == s[0] { n += 1 } else if c != ' ' { return false } }
+    n >= 3
+}
+
+/// The line under the head of a table, such as `|---|:--|`.
+priv fn is_table_line(text: str) -> bool {
+    let bar = false
+    let dash = false
+    for c in std.bytes.of_str(text) {
+        if c == '|' { bar = true } else if c == '-' { dash = true } else if c != ':' && c != ' ' { return false }
+    }
+    bar && dash
+}
+
+priv fn table_cells(text: str) -> Vec<Vec<Bit>> {
+    let line = text.trim()
+    let s: [u8] = line
+    let out: Vec<Vec<Bit>> = []
+    let from: u64 = if s.len() > 0 && s[0] == '|' { 1 } else { 0 }
+    let i = from
+    let code = false
+    while i < s.len() {
+        if s[i] == '\\' { i += 2; continue }
+        if s[i] == '`' { code = !code }
+        if s[i] == '|' && !code {
+            out.push(bits_of(line[from..i].trim().replace("\\|", "|"), 0))
+            from = i + 1
+        }
+        i += 1
+    }
+    if from < s.len() { out.push(bits_of(line[from..].trim().replace("\\|", "|"), 0)) }
+    out
+}
+
+/// True for the line that starts a block of code. With marks after it, it is code inside a line.
+priv fn is_fence(text: str) -> bool {
+    if text.starts_with("~~~") { return true }
+    if !text.starts_with("```") { return false }
+    let s: [u8] = text
+    !text[run_len(s, 0)..].contains("`")
+}
+
+/// Takes away one tab or up to four spaces.
+priv fn outdent(line: str) -> str {
+    let s: [u8] = line
+    let i: u64 = 0
+    while i < s.len() && i < 4 && s[i] == ' ' { i += 1 }
+    if i < 4 && i < s.len() && s[i] == '\t' { i += 1 }
+    line[i..].clone()
+}
+
+/// Length of the mark of a list item at the start of `text`, or 0.
+priv fn item_mark(text: str) -> u64 {
+    let s: [u8] = text
+    if s.len() == 0 { return 0 }
+    let e: u64 = 0
+    if s[0] == '-' || s[0] == '*' || s[0] == '+' { e = 1 } else {
+        while e < s.len() && e < 9 && s[e] >= '0' && s[e] <= '9' { e += 1 }
+        if e == 0 || e >= s.len() || (s[e] != '.' && s[e] != ')') { return 0 }
+        e += 1
+    }
+    if e == s.len() || s[e] == ' ' || s[e] == '\t' { e } else { 0 }
+}
+
+pub fn read_page(lines: Vec<str>) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let n = lines.len()
+    let i: u64 = 0
+    // True while the next line can belong to the last block.
+    let open = false
+    let hard = false
+    // Where the text starts in every list that we are inside.
+    let lists: Vec<u64> = []
+    // What is left of a line after the mark of its list item, when that starts code.
+    let left = ""
+    // Settings between two lines of dashes at the top.
+    if n > 2 && lines[0].trim_end() == "---" {
+        for j in 1..std.num.min<u64>(n, 200) {
+            if lines[j].trim_end() == "---" {
+                let code: Vec<str> = []
+                for k in 1..j { code.push(lines[k].clone()) }
+                out.push(Block { part: .Code, line: 0, hint: "yaml", code: move code })
+                i = j + 1
+                break
+            }
+        }
+    }
+    while i < n {
+        let (quote, at) = quotes(lines[i], 8)
+        let body = if left.is_empty() { lines[i][at..].clone() } else { left.clone() }
+        left = ""
+        let bytes: [u8] = body
+        let p = skip_space(bytes, 0)
+        let ind = visual_col(body, p)
+        let rest = body[p..].trim_end().clone()
+        if rest.is_empty() {
+            open = false
+            i += 1
+            continue
+        }
+        let last = out.len()
+        if last > 0 && out[last - 1].quote != quote && !(open && quote == 0) {
+            open = false
+            lists.clear()
+        }
+        // Code between fences.
+        if is_fence(rest) {
+            let fence: [u8] = rest
+            let long = run_len(fence, 0)
+            let hint = rest[long..].trim().clone()
+            let code: Vec<str> = []
+            let start = i
+            i += 1
+            while i < n {
+                let (q0, from) = quotes(lines[i], quote)
+                // The code ends with the quote that it stands in.
+                if q0 != quote { break }
+                let line = lines[i][from..].clone()
+                let s: [u8] = line
+                let q = skip_space(s, 0)
+                i += 1
+                if q < s.len() && s[q] == fence[0] && run_len(s, q) >= long && line[q..].trim_end().len() == run_len(s, q) { break }
+                code.push(line[std.num.min<u64>(q, p)..].clone())
+            }
+            while !lists.is_empty() && ind < lists[lists.len() - 1] { let _ = (try lists.pop()).ok() }
+            out.push(Block { part: .Code, line: start, depth: lists.len(), quote, hint, code: move code })
+            open = false
+            continue
+        }
+        if rest.starts_with("<!--") {
+            while i < n && !lines[i].contains("-->") { i += 1 }
+            i += 1
+            continue
+        }
+        // A line under a paragraph can make it a heading.
+        if open && last > 0 && out[last - 1].part is .Text && out[last - 1].quote == quote && (rest.replace("=", "").is_empty() || (rest.len() > 1 && rest.replace("-", "").is_empty())) {
+            out[last - 1].part = .Head(if rest.starts_with("=") { 1 } else { 2 })
+            open = false
+            i += 1
+            continue
+        }
+        let text: [u8] = rest
+        if text[0] == '#' {
+            let level = run_len(text, 0)
+            if level <= 6 && (level == text.len() || text[level] == ' ') {
+                let name = rest[level..].trim()
+                let e = name.len()
+                let t: [u8] = name
+                while e > 0 && t[e - 1] == '#' { e -= 1 }
+                let cut = if e == 0 || t[e - 1] == ' ' { name[..e].trim().clone() } else { name.clone() }
+                out.push(Block { part: .Head(level), line: i, raw: cut, quote })
+                open = false
+                lists.clear()
+                i += 1
+                continue
+            }
+        }
+        if is_rule(rest) {
+            out.push(Block { part: .Rule, line: i, quote })
+            open = false
+            lists.clear()
+            i += 1
+            continue
+        }
+        if rest.contains("|") && i + 1 < n {
+            let (q, from) = quotes(lines[i + 1], quote)
+            if q == quote && is_table_line(lines[i + 1][from..].trim()) {
+                let rows: Vec<Vec<Vec<Bit>>> = [table_cells(rest)]
+                let start = i
+                i += 2
+                while i < n {
+                    let (k, f) = quotes(lines[i], quote)
+                    let row = lines[i][f..].trim().clone()
+                    if k != quote || row.is_empty() || !row.contains("|") { break }
+                    rows.push(table_cells(row))
+                    i += 1
+                }
+                out.push(Block { part: .Table, line: start, quote, depth: lists.len(), rows: move rows })
+                open = false
+                continue
+            }
+        }
+        let m = item_mark(rest)
+        if m > 0 {
+            while !lists.is_empty() && ind < lists[lists.len() - 1] { let _ = (try lists.pop()).ok() }
+            let words = rest[m..].trim().clone()
+            let tick: Tick = if words.starts_with("[ ] ") { .Open } else if words.starts_with("[x] ") || words.starts_with("[X] ") { .Done } else { .None }
+            if !(tick is .None) { words = words[4..].clone() }
+            if is_fence(words) {
+                left = "${" ".repeat(ind + m + 1)}$words"
+                words = ""
+            }
+            out.push(Block { part: .Item, line: i, raw: move words, depth: lists.len(), quote, mark: if m > 1 { rest[..m].clone() } else { "" }, tick })
+            lists.push(ind + m + 1)
+            if !left.is_empty() { continue }
+            open = true
+            hard = body.ends_with("  ") || rest.ends_with("\\")
+            i += 1
+            continue
+        }
+        if ind >= 4 && !open && lists.is_empty() {
+            let code: Vec<str> = []
+            let start = i
+            while i < n {
+                let (q, from) = quotes(lines[i], quote)
+                if q != quote { break }
+                let line = lines[i][from..].clone()
+                let k = skip_space(line, 0)
+                if k < line.len() && visual_col(line, k) < 4 { break }
+                code.push(outdent(line))
+                i += 1
+            }
+            while !code.is_empty() && code[code.len() - 1].trim().is_empty() { let _ = (try code.pop()).ok() }
+            out.push(Block { part: .Code, line: start, quote, code: move code })
+            continue
+        }
+        if open && last > 0 {
+            out[last - 1].raw.push(if hard { "\n" } else { " " })
+            out[last - 1].raw.push(rest)
+        } else {
+            while !lists.is_empty() && ind < lists[lists.len() - 1] { let _ = (try lists.pop()).ok() }
+            out.push(Block { part: .Text, line: i, raw: rest.clone(), depth: lists.len(), quote })
+            open = true
+        }
+        hard = body.ends_with("  ") || rest.ends_with("\\")
+        i += 1
+    }
+    for k in 0..out.len() { if !out[k].raw.is_empty() { out[k].bits = bits_of(out[k].raw, 0) } }
+    // A line with only tags has nothing to show.
+    let kept: Vec<Block> = []
+    for b in move out { if !(b.part is .Text) || !plain(b.bits).trim().is_empty() { kept.push(move b) } }
+    kept
+}
+
+/// The text of `bits` without its looks.
+pub fn plain(bits: Vec<Bit>) -> str {
+    let out = ""
+    for b in bits { out.push(b.text) }
+    out
+}
+
+
+priv fn is_letter(c: u8) -> bool { is_word(c) && c != '_' }
+
+/// True when `n` of `c` close something that opened before `from`.
+priv fn closes(s: [u8], from: u64, c: u8, n: u64) -> bool {
+    let i = from
+    let to = std.num.min<u64>(s.len(), from + REACH)
+    while i < to {
+        if s[i] == c {
+            let k = run_len(s, i)
+            if k >= n && i > from && s[i - 1] != ' ' && (c != '_' || i + k >= s.len() || !is_letter(s[i + k])) { return true }
+            i += k
+        } else { i += 1 }
+    }
+    false
+}
+
+/// The `]` that belongs to the `[` before `from`.
+priv fn bracket_end(s: [u8], from: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let i = from
+    let to = std.num.min<u64>(s.len(), from + REACH)
+    while i < to {
+        if s[i] == '\\' { i += 1 } else if s[i] == '[' { depth += 1 } else if s[i] == ']' {
+            if depth == 0 { return .Some(i) }
+            depth -= 1
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The address in `(address "title")`, and where it ends.
+priv fn address(line: str, from: u64) -> Option<(str, u64)> {
+    let s: [u8] = line
+    let depth: u64 = 0
+    let i = from
+    let to = std.num.min<u64>(s.len(), from + REACH)
+    while i < to {
+        if s[i] == '(' { depth += 1 } else if s[i] == ')' {
+            if depth == 0 {
+                let inside = line[from..i].trim()
+                let t: [u8] = inside
+                let e = std.bytes.find_byte(t, 0, t.len(), ' ')
+                return .Some((inside[..e].clone().replace("<", "").replace(">", ""), i + 1))
+            }
+            depth -= 1
+        }
+        i += 1
+    }
+    .None
+}
+
+priv struct Writer { out: Vec<Bit> = [], now: Bit }
+
+priv fn Writer.flush(mut w: Writer) {
+    if !w.now.text.is_empty() { w.out.push(w.now.clone()) }
+    w.now.text = ""
+}
+
+/// Splits text into bits of one look each.
+pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
+    let s: [u8] = line
+    let w = Writer { now: Bit { text: "" } }
+    let i: u64 = 0
+    // From here on a mark of that kind has no other half: `, [, and * _ ~ by length.
+    let no_code: u64 = 0
+    let bad_links: u64 = 0
+    let no_star = [false, false]
+    let no_line = [false, false]
+    while i < s.len() {
+        let c = s[i]
+        if c == '\\' && i + 1 < s.len() && s[i + 1] < 128 && !is_letter(s[i + 1]) && s[i + 1] != ' ' && s[i + 1] != '\n' {
+            w.now.text.push(line[i + 1..i + 2])
+            i += 2
+            continue
+        }
+        if c == '\\' && i + 1 < s.len() && s[i + 1] == '\n' { i += 1; continue }
+        if c == '`' && (no_code >> std.num.min<u64>(run_len(s, i), 63)) & 1 == 0 {
+            let n = run_len(s, i)
+            let e = i + n
+            let found = false
+            while e < s.len() && e < i + REACH {
+                if s[e] == '`' {
+                    let k = run_len(s, e)
+                    if k == n { found = true; break }
+                    e += k
+                } else { e += 1 }
+            }
+            if found {
+                w.flush()
+                let inside = line[i + n..e]
+                w.out.push(Bit { text: if inside.trim().is_empty() { inside.clone() } else { inside.trim().clone() }, code: true, gone: w.now.gone, bold: w.now.bold })
+                i = e + n
+                continue
+            }
+            no_code = no_code | (1u64 << std.num.min<u64>(n, 63))
+            w.now.text.push(line[i..i + n])
+            i += n
+            continue
+        }
+        let picture = c == '!' && i + 1 < s.len() && s[i + 1] == '['
+        if (c == '[' || picture) && bad_links < 50 && level < 4 {
+            let from = if picture { i + 2 } else { i + 1 }
+            if bracket_end(s, from) is .Some(e) {
+                if e + 1 < s.len() && s[e + 1] == '(' {
+                    if address(line, e + 2) is .Some((to, after)) {
+                        w.flush()
+                        if picture {
+                            let name = line[from..e].trim()
+                            w.out.push(Bit { text: if name.is_empty() { "Image" } else { "Image: $name" }, slant: true, link: to })
+                        } else {
+                            for b in bits_of(line[from..e].clone(), level + 1) {
+                                let one = b.clone()
+                                one.link = to.clone()
+                                one.bold = one.bold || w.now.bold
+                                one.slant = one.slant || w.now.slant
+                                one.gone = one.gone || w.now.gone
+                                w.out.push(move one)
+                            }
+                        }
+                        i = after
+                        continue
+                    }
+                }
+            } else { bad_links += 1 }
+        }
+        if c == '*' || c == '_' || c == '~' {
+            let n = run_len(s, i)
+            let next = if i + n < s.len() { s[i + n] } else { ' ' }
+            let prev = if i > 0 { s[i - 1] } else { ' ' }
+            let can_open = next != ' ' && next != '\n' && (c != '_' || !is_letter(prev))
+            let can_close = prev != ' ' && prev != '\n' && (c != '_' || !is_letter(next))
+            if c == '~' {
+                if n == 2 && ((w.now.gone && can_close) || (!w.now.gone && can_open && closes(s, i + 2, c, 2))) {
+                    w.flush()
+                    w.now.gone = !w.now.gone
+                    i += 2
+                    continue
+                }
+            } else if n <= 3 {
+                let two = n >= 2
+                let one = n != 2
+                let on = (!two || w.now.bold) && (!one || w.now.slant)
+                let off = (!two || !w.now.bold) && (!one || !w.now.slant)
+                let ix: u64 = if two { 1 } else { 0 }
+                let dead = if c == '*' { no_star[ix] } else { no_line[ix] }
+                let turn = on && can_close
+                if !turn && off && can_open && !dead {
+                    turn = closes(s, i + n, c, n)
+                    if !turn { if c == '*' { no_star[ix] = true } else { no_line[ix] = true } }
+                }
+                // Three marks can also close the two looks one at a time, and one of two that are open.
+                if turn {
+                    w.flush()
+                    if two { w.now.bold = !w.now.bold }
+                    if one { w.now.slant = !w.now.slant }
+                    i += n
+                    continue
+                }
+            }
+            w.now.text.push(line[i..i + n])
+            i += n
+            continue
+        }
+        if c == '<' {
+            let e = std.bytes.find_byte(s, i, std.num.min<u64>(s.len(), i + REACH), '>')
+            if e < s.len() && s[e] == '>' && e > i + 1 {
+                let tag = line[i + 1..e]
+                if tag.starts_with("http://") || tag.starts_with("https://") || tag.starts_with("mailto:") {
+                    w.flush()
+                    w.out.push(Bit { text: tag.clone(), link: tag.clone() })
+                    i = e + 1
+                    continue
+                }
+                if tag.contains("@") && !tag.contains(" ") && !tag.contains("=") {
+                    w.flush()
+                    w.out.push(Bit { text: tag.clone(), link: "mailto:$tag" })
+                    i = e + 1
+                    continue
+                }
+                let first = s[i + 1]
+                if first == '/' || first == '!' || (is_letter(first) && first < 128) {
+                    if tag.lower().starts_with("br") { w.now.text.push("\n") }
+                    i = e + 1
+                    continue
+                }
+            }
+        }
+        if c == 'h' && (i == 0 || !is_letter(s[i - 1])) && (line[i..].starts_with("https://") || line[i..].starts_with("http://")) {
+            let e = i
+            while e < s.len() && s[e] > ' ' && s[e] != '<' && s[e] != '>' && s[e] != '"' && s[e] != ')' { e += 1 }
+            let styled = w.now.bold || w.now.slant || w.now.gone
+            while e > i && (s[e - 1] == '.' || s[e - 1] == ',' || s[e - 1] == ':' || (styled && (s[e - 1] == '*' || s[e - 1] == '_' || s[e - 1] == '~'))) { e -= 1 }
+            w.flush()
+            w.out.push(Bit { text: line[i..e].clone(), link: line[i..e].clone(), bold: w.now.bold, slant: w.now.slant, gone: w.now.gone })
+            i = e
+            continue
+        }
+        if c == '&' {
+            let hit = false
+            for pair in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " ")] {
+                if !hit && line[i..].starts_with(pair.0) {
+                    w.now.text.push(pair.1)
+                    i += pair.0.len()
+                    hit = true
+                }
+            }
+            if hit { continue }
+        }
+        let e = i + 1
+        while e < s.len() && (is_letter(s[e]) || s[e] == ' ') && s[e] != 'h' { e += 1 }
+        while e < s.len() && (s[e] & 0xC0) == 0x80 { e += 1 }
+        w.now.text.push(line[i..e])
+        i = e
+    }
+    w.flush()
+    w.out
+}
+
+// ---- Layout
+
+priv fn face_of(b: Bit, bold: bool) -> u8 { if b.code { CODE } else if b.bold || bold { BOLD } else if b.slant { SLANT } else { 0 } }
+
+/// A word to measure. Fonts can have other shapes in other sizes, so the size counts too.
+@derive(Eq, Hash)
+pub struct Word { face: u8, cents: u64, text: str }
+
+priv fn word_of(face: u8, size: f32, text: str) -> Word { Word { face, cents: std.f32.round(size * 100.0).to_u64(), text: text.clone() } }
+
+/// Size of a heading next to normal text.
+priv fn head_scale(level: u64) -> f32 { match level { 1 => 1.9, 2 => 1.45, 3 => 1.2, 4 => 1.05, _ => 1.0 } }
+
+priv const TEXT_SCALE: f32 = 1.12
+
+priv fn add_words(bits: Vec<Bit>, bold: bool, size: f32, mut out: Map<Word, f32>) {
+    for b in bits {
+        let face = face_of(b, bold)
+        if face == CODE { continue }
+        for line in b.text.split("\n") { for word in line.split(" ") {
+            if word.is_empty() { continue }
+            let key = word_of(face, size, word)
+            if !out.contains(key) { out.insert(move key, 0.0) }
+        } }
+    }
+}
+
+/// Every word that has to be measured, with the face first.
+pub fn page_words(blocks: Vec<Block>, font: f32) -> Map<Word, f32> {
+    let out = Map.new<Word, f32>()
+    let size = font * TEXT_SCALE
+    for b in blocks {
+        let z = if b.part is .Head(n) { size * head_scale(n) } else { size }
+        add_words(b.bits, b.part is .Head(_), z, mut out)
+        for f in [0u8, BOLD, SLANT] { for gap in ["a a", "aa"] { out.insert(word_of(f, z, gap), 0.0) } }
+        if !b.mark.is_empty() { out.insert(word_of(0, size, b.mark), 0.0) }
+        for i in 0..b.rows.len() { for c in b.rows[i] { add_words(c, i == 0, size, mut out) } }
+    }
+    out
+}
+
+/// Widths of words.
+priv struct Ruler { widths: Map<Word, f32>, ratio: f32 }
+
+priv fn Ruler.word(r: Ruler, face: u8, size: f32, word: str) -> f32 {
+    if face == CODE { return visual_col(word, word.len()).to_f32() * r.ratio * size }
+    let w = r.widths.get_cloned(word_of(face, size, word)) ?? 0.0
+    if w > 0.0 { w } else { word.len().to_f32() * size * 0.52 }
+}
+
+priv fn Ruler.space(r: Ruler, face: u8, size: f32) -> f32 {
+    if face == CODE { return r.ratio * size }
+    let gap = r.word(face, size, "a a") - r.word(face, size, "aa")
+    if gap > size * 0.05 { gap } else { size * 0.27 }
+}
+
+priv fn Ruler.bits(r: Ruler, bits: Vec<Bit>, bold: bool, size: f32) -> f32 {
+    let w: f32 = 0.0
+    for b in bits {
+        let face = face_of(b, bold)
+        let k: u64 = 0
+        for word in b.text.split(" ") {
+            if k > 0 { w += r.space(face, size) }
+            if !word.is_empty() { w += r.word(face, size, word) }
+            k += 1
+        }
+        if b.code { w += 6.0 }
+    }
+    w
+}
+
+/// Puts one run of text on the page, with what is behind and under it.
+priv fn Page.put(mut p: Page, r: Ruler, b: Bit, text: str, face: u8, size: f32, soft: bool, x: f32, y: f32, w: f32, lh: f32) {
+    if text.trim().is_empty() { return }
+    if b.code { p.forms.push(Form { x: x - 3.0, y: y + lh * 0.12, w: w + 6.0, h: lh * 0.76, shape: .Chip }) }
+    if !b.link.is_empty() { p.forms.push(Form { x, y: y + lh * 0.5 + size * 0.55, w, h: 1.0, shape: .Under }) }
+    if b.gone { p.forms.push(Form { x, y: y + lh * 0.5 + 0.5, w, h: 1.0, shape: .Strike }) }
+    let ink: Ink = if !b.link.is_empty() { .Link } else if soft || b.gone { .Soft } else { .Text }
+    // Every word has a place of its own. A long run is drawn a little wider than its words are together.
+    let at = x
+    let gap = r.space(face, size)
+    for word in text.split(" ") {
+        if !word.is_empty() {
+            let wide = r.word(face, size, word)
+            p.pieces.push(Piece { x: at, y, w: std.num.min<f32>(wide, w), h: lh, text: word.clone(), face, size, ink, link: b.link.clone() })
+            at += wide
+        }
+        at += gap
+    }
+}
+
+/// Breaks `bits` into lines that are `width` wide. Returns where the next line would start.
+priv fn Page.flow(mut p: Page, r: Ruler, bits: Vec<Bit>, x0: f32, y0: f32, width: f32, size: f32, bold: bool, soft: bool) -> f32 {
+    let lh = std.f32.round(size * 1.6)
+    let x: f32 = 0.0
+    let y = y0
+    for b in bits {
+        let s: [u8] = b.text
+        let face = face_of(b, bold)
+        let z = if b.code { size * 0.9 } else { size }
+        let gap = r.space(face, z)
+        if b.code && x > 0.0 { x += 3.0 }
+        let run = ""
+        let start = x
+        let i: u64 = 0
+        while i < s.len() {
+            if s[i] == '\n' {
+                p.put(r, b, run, face, z, soft, x0 + start, y, x - start, lh)
+                run = ""
+                x = 0.0
+                start = 0.0
+                y += lh
+                i += 1
+                continue
+            }
+            if s[i] == ' ' {
+                if x > 0.0 || b.code {
+                    if run.is_empty() { start = x + gap } else { run.push(" ") }
+                    x += gap
+                }
+                i += 1
+                continue
+            }
+            let e = i
+            while e < s.len() && s[e] != ' ' && s[e] != '\n' { e += 1 }
+            let w = r.word(face, z, b.text[i..e])
+            // A comma after a link stays on its line.
+            let tied = i == 0 && e - i <= 2 && x > 0.0
+            if x + w > width && x > 0.0 && !tied {
+                p.put(r, b, run.trim_end().clone(), face, z, soft, x0 + start, y, std.num.max<f32>(x - start - (if run.ends_with(" ") { gap } else { 0.0 }), 0.0), lh)
+                run = ""
+                x = 0.0
+                start = 0.0
+                y += lh
+            }
+            if w > width && !tied {
+                // Longer than a whole line, such as an address: cut where it fits.
+                let n = b.text.floor_char_boundary(i + std.num.max<u64>(((e - i).to_f32() * width / w * 0.95).to_u64(), 4))
+                if n > i && n < e {
+                    p.put(r, b, b.text[i..n].clone(), face, z, soft, x0, y, width, lh)
+                    y += lh
+                    i = n
+                    continue
+                }
+            }
+            run.push(b.text[i..e])
+            x += w
+            i = e
+        }
+        p.put(r, b, run, face, z, soft, x0 + start, y, x - start, lh)
+        if b.code { x += 3.0 }
+    }
+    y + lh
+}
+
+/// Code keeps its lines. What does not fit goes on below.
+priv fn Page.code(mut p: Page, ratio: f32, b: Block, x: f32, y0: f32, width: f32, size: f32) -> f32 {
+    let lh = std.f32.round(size * 1.5)
+    let cw = size * ratio
+    let most = std.num.max<u64>(((width - 28.0) / cw).to_u64(), 8)
+    let y = y0 + 11.0
+    let back = p.forms.len()
+    p.forms.push(Form { x, y: y0, w: width, h: 0.0, shape: .Back })
+    let st = syntax.start(b.hint)
+    let spans: Vec<syntax.Span> = []
+    for line in b.code {
+        spans.clear()
+        if line.len() <= REACH { syntax.lex_line(mut st, line, mut spans) }
+        if spans.is_empty() && !line.is_empty() { spans.push(syntax.Span { start: 0, end: line.len(), tone: .Plain }) }
+        let col: u64 = 0
+        for sp in spans {
+            let at = sp.start
+            while at < sp.end && at < line.len() {
+                let from = at
+                let begin = col
+                while at < sp.end && at < line.len() && (col / most == begin / most) {
+                    let (cells, n) = cell(line, at, col)
+                    if line.byte(at) == '\t' && at > from { break }
+                    col += cells
+                    at += n
+                    if line.byte(from) == '\t' { break }
+                }
+                let text = line[from..at]
+                if text.trim().is_empty() { continue }
+                let row = begin / most
+                p.pieces.push(Piece { x: x + 14.0 + (begin % most).to_f32() * cw, y: y + row.to_f32() * lh, w: (col - begin).to_f32() * cw + cw, h: lh, text: text.clone(), face: CODE, size, ink: .Tone(sp.tone), link: "" })
+            }
+        }
+        y += lh * (if col == 0 { 1 } else { (col - 1) / most + 1 }).to_f32()
+    }
+    y += 11.0
+    p.forms[back].h = y - y0
+    y
+}
+
+priv fn Page.table(mut p: Page, r: Ruler, rows: Vec<Vec<Vec<Bit>>>, x: f32, y0: f32, width: f32, size: f32) -> f32 {
+    let n = rows[0].len()
+    if n == 0 { return y0 }
+    let wide: Vec<f32> = []
+    let sum: f32 = 0.0
+    for c in 0..n {
+        let most: f32 = 24.0
+        for i in 0..rows.len() { if c < rows[i].len() { most = std.num.max<f32>(most, r.bits(rows[i][c], i == 0, size) + 24.0) } }
+        wide.push(most)
+        sum += most
+    }
+    if sum > width {
+        // Narrow columns keep their width, and the wide ones share the rest.
+        let fair = width / n.to_f32()
+        let small: f32 = 0.0
+        let large: f32 = 0.0
+        for w in wide { if w <= fair { small += w } else { large += w } }
+        for c in 0..n { if wide[c] > fair { wide[c] = wide[c] / large * (width - small) } }
+        sum = width
+    }
+    let y = y0
+    for i in 0..rows.len() {
+        let left = x
+        let low = y
+        for c in 0..n {
+            if c < rows[i].len() { low = std.num.max<f32>(low, p.flow(r, rows[i][c], left + 12.0, y + 6.0, std.num.max<f32>(wide[c] - 22.0, 20.0), size, i == 0, false)) }
+            left += wide[c]
+        }
+        y = std.num.max<f32>(low, y + std.f32.round(size * 1.6) + 6.0) + 6.0
+        p.forms.push(Form { x, y, w: sum, h: 1.0, shape: .Rule })
+    }
+    y
+}
+
+/// The name that a link to a heading uses.
+pub fn anchor(text: str) -> str {
+    let out = ""
+    for part in text.lower().split(" ") {
+        if !out.is_empty() { out.push("-") }
+        let s: [u8] = part
+        let i: u64 = 0
+        while i < s.len() {
+            let from = i
+            while i < s.len() && (is_word(s[i]) || s[i] == '-') { i += 1 }
+            out.push(part[from..i])
+            while i < s.len() && !is_word(s[i]) && s[i] != '-' { i += 1 }
+        }
+    }
+    out
+}
+
+/// Gives everything its place. `w` is the width of the window and `font` the size of the code.
+pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: f32, font: f32) -> Page {
+    let p = Page { made: true, w, size: font, ratio }
+    let r = Ruler { widths: move widths, ratio }
+    let width = std.num.min<f32>(w - 56.0, PAGE_W)
+    let x0 = std.f32.round((w - width) * 0.5)
+    let size = font * TEXT_SCALE
+    let y: f32 = 30.0
+    let i: u64 = 0
+    let before: Part = .Text
+    let quoted_before: u64 = 0
+    // An item with nothing but code: the code stands next to its mark.
+    let joined = false
+    for b in blocks {
+        let top = y
+        if i > 0 && !joined {
+            y += match b.part {
+                .Head(n) => if n <= 2 { size * 1.7 } else { size * 1.3 }
+                .Item => if before is .Item { size * 0.3 } else { size * 0.7 }
+                _ => if before is .Head(_) { size * 0.7 } else { size * 0.9 }
+            }
+        }
+        p.lines.push((b.line, y))
+        let x = x0 + b.quote.to_f32() * 18.0 + b.depth.to_f32() * 25.0
+        let room = std.num.max<f32>(width - (x - x0), 80.0)
+        let soft = b.quote > 0
+        let from = y
+        match b.part {
+            .Text => y = p.flow(r, b.bits, x, y, room, size, false, soft)
+            .Head(n) => {
+                p.heads.push((anchor(plain(b.bits)), y))
+                let big = size * head_scale(n)
+                y = p.flow(r, b.bits, x, y, room, big, true, n == 6)
+                if n <= 2 {
+                    y += 5.0
+                    p.forms.push(Form { x, y, w: room, h: 1.0, shape: .Rule })
+                }
+            }
+            .Item => {
+                let lh = std.f32.round(size * 1.6)
+                let mid = y + lh * 0.5
+                match b.tick {
+                    .Open => p.forms.push(Form { x: x + 3.0, y: mid - 6.5, w: 13.0, h: 13.0, shape: .Open })
+                    .Done => p.forms.push(Form { x: x + 3.0, y: mid - 6.5, w: 13.0, h: 13.0, shape: .Done })
+                    .None => if b.mark.is_empty() { p.forms.push(Form { x: x + 8.0, y: mid - 2.5, w: 5.0, h: 5.0, shape: .Dot }) } else {
+                        let wide = r.word(0, size, b.mark)
+                        p.pieces.push(Piece { x: std.num.max<f32>(x + 19.0 - wide, x0 - 24.0), y, w: wide, h: lh, text: b.mark.clone(), face: 0, size, ink: .Soft, link: "" })
+                    }
+                }
+                y = p.flow(r, b.bits, x + 25.0, y, room - 25.0, size, false, soft || b.tick is .Done)
+                if plain(b.bits).is_empty() { y = from }
+            }
+            .Code => y = p.code(ratio, b, x, y, room, font)
+            .Rule => {
+                p.forms.push(Form { x, y: y + 4.0, w: room, h: 1.0, shape: .Rule })
+                y += 9.0
+            }
+            .Table => y = p.table(r, b.rows, x, y, room, size)
+        }
+        for q in 0..b.quote {
+            // A quote with several paragraphs has one line along all of them.
+            let start = if i > 0 && quoted_before > q { top } else { from }
+            p.forms.push(Form { x: x0 + q.to_f32() * 18.0, y: start, w: 3.0, h: y - start, shape: .Bar })
+        }
+        joined = b.part is .Item && plain(b.bits).is_empty()
+        before = b.part
+        quoted_before = b.quote
+        i += 1
+    }
+    p.h = y + 48.0
+    p
+}

@@ -22,6 +22,10 @@ This is an early version, and Blood is itself a pre-release. Keep backups of imp
 - Marks duplicate keys, spaces around `=`, and values with spaces that lack quotes. F8 goes to the next problem.
 - Hides the values when you want to, for example when you share your screen.
 
+## Markdown
+
+Choose **Show page** at the bottom of the window, or press Ctrl+Shift+V (⇧⌘V on a Mac), to read a Markdown file as a page. Links open in the browser, and links to other files open in a tab. Escape goes back to the text. Pictures are shown by their name.
+
 ## Default app
 
 Kvasir can open code and text files when you double-click them, such as `.env`, `.ts`, `.js`, `.css` and `.json`. The whole list is in [`extensions.txt`](extensions.txt).
@@ -75,6 +79,7 @@ Settings and themes are JSON files in `%APPDATA%\Kvasir` on Windows and `~/Libra
 | New line below, above | Ctrl+Enter, Ctrl+Shift+Enter | ⌘↩, ⇧⌘↩ |
 | Delete to line start | Ctrl+Shift+Backspace | ⌘⌫ |
 | Lower case, upper case | Ctrl+U, Ctrl+Shift+U | ⌘U, ⇧⌘U |
+| Show Markdown as a page or as text | Ctrl+Shift+V | ⇧⌘V |
 | Hide or show `.env` values | Alt+H | ⇧⌘H |
 | Text size | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | ⌘+, ⌘-, ⌘0 |
 

@@ -52,11 +52,28 @@ priv fn frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App, active: bool)
         a.h = vp.h
         w.invalidate()
     }
+    if a.page_old() {
+        a.make_page(sh)
+        w.invalidate()
+    }
     a.prepare()
     let kind = w.step_host_with(a, mut sh, draw)
     let now = w.wants_frame()
     if !(kind is .Idle) || sh.has_pending_submit() || (active && !now) { let _ = sh.present(mut w, kind, now) }
     now
+}
+
+/// Measures the words of a Markdown page and gives everything its place.
+priv fn App.make_page(mut a: App, sh: ui.Window) needs { ui.WindowHost } {
+    let blocks = read_page(a.docs[a.tab].buf.lines)
+    let widths = page_words(blocks, a.font)
+    let words: Vec<Word> = []
+    for k in widths.keys() { words.push(k.clone()) }
+    for k in move words {
+        let w = sh.measure_text(k.text, k.cents.to_f32() / 100.0, k.face, "")
+        widths.insert(move k, w)
+    }
+    a.set_page(blocks, move widths)
 }
 
 priv fn title(a: App) -> str {
@@ -94,7 +111,7 @@ priv fn App.set_face(mut a: App, mut sh: ui.Window, name: str) needs { ui.Window
 
 /// Where typed text goes, for accents, brackets and input methods.
 priv fn App.text_cursor(a: App) -> ui.ImeCursor {
-    if !(a.ask is .None) { return ui.ImeCursor.inactive() }
+    if !(a.ask is .None) || (a.panel is .None && a.docs[a.tab].reads()) { return ui.ImeCursor.inactive() }
     let p = a.docs[a.tab].buf.caret
     let x = a.gutter() + a.docs[a.tab].buf.visual(p).to_f32() * a.cw() - a.docs[a.tab].x
     let y = TABS_H + p.line.to_f32() * a.lh() - a.docs[a.tab].y
@@ -111,6 +128,8 @@ fn run_window(move a: App, move files: Early) -> u8 needs { FileSys, ui.WindowHo
     let _ = FileSys.watch(1)
     let face = a.face.clone()
     a.set_face(mut sh, face)
+    // For Markdown pages. Without it, slanted text is drawn upright.
+    let _ = sh.font(SLANT, if mac() { "HelveticaNeue-Italic" } else { "SegoeUI-Italic" }, 0)
     let w = ui.Scene.new<Msg>(a.w, a.h)
     let empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty)

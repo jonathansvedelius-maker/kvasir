@@ -114,7 +114,12 @@ priv fn draw_tabs(a: App, l: Look, mut v: ui.View<Msg>) {
 priv fn draw_editor(a: App, l: Look, mut v: ui.View<Msg>) {
     let clip = v.style(ui.Style { clip_children: true, ..ui.Style.plain() })
     let h = a.edit_h()
+    let reads = a.docs[a.tab].reads()
     v.row("edit", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+        if reads {
+            v.stack("page", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => draw_page(a, l, h, mut v) }
+            return
+        }
         v.stack("nums", ui.Box { w: .Fixed { pt: a.gutter() }, h: .Fill, style: clip }) { mut v => draw_numbers(a, l, h, mut v) }
         v.stack("text", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => draw_text(a, l, h, mut v) }
         if a.map_w() > 0.0 { v.stack("map", ui.Box { w: .Fixed { pt: a.map_w() }, h: .Fill, style: clip }) { mut v => draw_map(a, l, h, mut v) } }
@@ -129,7 +134,36 @@ priv fn draw_editor(a: App, l: Look, mut v: ui.View<Msg>) {
             _ => keys(e)
         }
     }
-    v.describe(0, "Text of ${a.docs[a.tab].name}")
+    v.describe(0, if reads { "${a.docs[a.tab].name} as a page" } else { "Text of ${a.docs[a.tab].name}" })
+}
+
+/// A Markdown file as a page. `lay_page` has given everything its place.
+priv fn draw_page(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
+    let y0 = a.docs[a.tab].y
+    for f in a.docs[a.tab].page.forms {
+        if f.y + f.h < y0 || f.y > y0 + h { continue }
+        // A long box is cut to the window, with room for its corners outside.
+        let top = std.num.max<f32>(f.y - y0, -20.0)
+        let at = ui.Rect.new(f.x, top, f.w, std.num.min<f32>(f.y + f.h - y0, h + 20.0) - top)
+        let _ = v.paint_rect(match f.shape {
+            .Back => ui.PaintRect { at, fill: rgb(l.row), radius: 8.0, border_w: 1.0, border_color: rgb(l.line) }
+            .Chip => ui.PaintRect { at, fill: rgb(l.row), radius: 4.0, border_w: 1.0, border_color: rgb(l.line) }
+            .Bar => ui.PaintRect { at, fill: rgba(l.accent, 0.6) }
+            .Rule => ui.PaintRect { at, fill: rgb(l.line) }
+            .Under => ui.PaintRect { at, fill: rgba(l.accent, 0.5) }
+            .Strike => ui.PaintRect { at, fill: rgb(l.soft) }
+            .Dot => ui.PaintRect { at, fill: rgb(l.accent), radius: 2.5 }
+            .Open => ui.PaintRect { at, fill: rgb(l.bg), radius: 3.5, border_w: 1.5, border_color: rgb(l.faint) }
+            .Done => ui.PaintRect { at, fill: rgb(l.accent), radius: 3.5 }
+        })
+        if f.shape is .Done { let _ = v.paint_text("✓", ui.PaintText { at: ui.Rect.new(f.x, f.y - y0 - 3.0, f.w, f.h + 6.0), color: rgb(l.bg), font: ui.Font { align: .Center, ..ui_font(11.0, 2) }, pin_y: .Start }) }
+    }
+    for p in a.docs[a.tab].page.pieces {
+        if p.y + p.h < y0 || p.y > y0 + h { continue }
+        let color = match p.ink { .Text => l.text, .Soft => l.soft, .Link => l.accent, .Tone(t) => l.tone(t) }
+        let _ = v.paint_text(p.text, ui.PaintText { at: ui.Rect.new(p.x, p.y - y0, p.w + 40.0, p.h), color: rgb(color), font: ui_font(p.size, p.face), pin_y: .Start })
+    }
+    draw_bar(a, l, a.w, mut v)
 }
 
 priv fn draw_numbers(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
@@ -357,14 +391,16 @@ priv fn draw_status(a: App, l: Look, mut v: ui.View<Msg>) {
         let left = if !a.note.is_empty() { a.note.clone() } else if a.docs[t].path.is_empty() { "Not saved yet" } else { a.docs[t].path.clone() }
         let color = if !a.note.is_empty() && a.note_bad { l.warn } else if !a.note.is_empty() { l.text } else { l.soft }
         let s = v.style(ui.Style { color: .Some(rgb(color)), font: ui_font(11.5, 0), ..ui.Style.plain() })
-        let room = a.w - (if a.w < 620.0 { 250.0 } else { 470.0 })
+        let room = a.w - (if a.w < 620.0 { 250.0 } else { 470.0 }) - (if a.docs[t].lang == MARKDOWN { 80.0 } else { 0.0 })
         v.text("left", if a.note.is_empty() { tail(left, room * 1.1) } else { short(left, room * 1.1) }, s)
         v.describe_live_polite()
         v.space()
         if n > 0 { chip(l, mut v, "issues", if n == 1 { "1 problem" } else { "$n problems" }, .Run(.NextIssue)) }
         let p = a.docs[t].buf.caret
-        chip(l, mut v, "pos", "Line ${p.line + 1}, column ${a.docs[t].buf.visual(p) + 1}", .Run(.GoTo))
-        if a.w >= 620.0 {
+        let reads = a.docs[t].reads()
+        if a.docs[t].lang == MARKDOWN { chip(l, mut v, "page", if reads { "Show text" } else { "Show page" }, .Run(.TogglePage)) }
+        if !reads { chip(l, mut v, "pos", "Line ${p.line + 1}, column ${a.docs[t].buf.visual(p) + 1}", .Run(.GoTo)) }
+        if a.w >= 620.0 && !reads {
             chip(l, mut v, "enc", a.docs[t].encoding.label(), .Run(.PickEncoding))
             chip(l, mut v, "eol", a.docs[t].eol.label(), .Run(.ToggleEol))
         }

@@ -2,7 +2,8 @@
 
     python e2e.py path/to/kvasir.exe [folder for screenshots]
 
-Messages are posted to the test window alone. The keyboard and other windows are not used.
+Messages are posted to the test window alone. The windows open on a desktop of their own, which is
+never shown, so they do not disturb the person at the computer, whose keys do not reach them either.
 """
 import ctypes, json, os, struct, subprocess, sys, tempfile, time, zlib
 from ctypes import wintypes as w
@@ -18,6 +19,38 @@ for fn, args, res in [
     (k.OpenProcess, [w.DWORD, w.BOOL, w.DWORD], w.HANDLE), (k.GetProcessTimes, [w.HANDLE] + [ctypes.c_void_p] * 4, w.BOOL),
 ]:
     fn.argtypes, fn.restype = args, res
+
+
+def hidden():
+    """Runs this test again on a desktop that is never shown, and returns its exit code."""
+    names = "cb reserved desktop title x y w h xc yc fill flags show cb2 reserved2 stdin stdout stderr".split()
+    kinds = [w.DWORD] + [w.LPWSTR] * 3 + [w.DWORD] * 8 + [w.WORD] * 2 + [ctypes.c_void_p] + [w.HANDLE] * 3
+    Start = type("Start", (ctypes.Structure,), {"_fields_": list(zip(names, kinds))})
+    u.CreateDesktopW.argtypes = [w.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p, w.DWORD, w.DWORD, ctypes.c_void_p]
+    u.CreateDesktopW.restype = k.GetStdHandle.restype = w.HANDLE
+    k.SetHandleInformation.argtypes = k.WaitForSingleObject.argtypes = None
+    name = "kvasir-test-%d" % os.getpid()
+    if not u.CreateDesktopW(name, None, None, 0, 0x10000000, None):
+        raise SystemExit("FAIL: no hidden desktop")
+    std = [w.HANDLE(k.GetStdHandle(n)) for n in (-10, -11, -12)]
+    for h in std:
+        k.SetHandleInformation(h, 1, 1)
+    start = Start(cb=ctypes.sizeof(Start), desktop=name, flags=0x100, stdin=std[0], stdout=std[1], stderr=std[2])
+    made = (w.HANDLE * 3)()
+    line = ctypes.create_unicode_buffer(subprocess.list2cmdline([sys.executable] + sys.argv))
+    env = dict(os.environ, KVASIR_HIDDEN="1")
+    block = ctypes.create_unicode_buffer("".join("%s=%s\0" % x for x in sorted(env.items())) + "\0")
+    if not k.CreateProcessW(None, line, None, None, True, 0x400, block, None, ctypes.byref(start), made):
+        raise SystemExit("FAIL: the test did not start on the hidden desktop")
+    code = w.DWORD()
+    k.WaitForSingleObject(w.HANDLE(made[0]), -1)
+    k.GetExitCodeProcess(w.HANDLE(made[0]), ctypes.byref(code))
+    return code.value
+
+
+if "KVASIR_HIDDEN" not in os.environ:
+    sys.stdout.flush()
+    sys.exit(hidden())
 
 
 def window(pid, limit=15):
@@ -53,6 +86,16 @@ def until(test, what, limit=8):
             print("ok  ", what)
             return
         time.sleep(0.02)
+    # Tells a program that has stopped from one that has lost what was typed.
+    tops = []
+    each = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)(lambda h, _: tops.append(h) or True)
+    u.EnumWindows(each, 0)
+    for h in tops:
+        if title(h).endswith("Kvasir"):
+            alive = u.SendMessageTimeoutW(w.HWND(h), 0, None, None, 2, 2000, ctypes.byref(ctypes.c_size_t()))
+            print("     %s answers: %s" % (ascii(title(h)), bool(alive)))
+            if out:
+                shot(h, os.path.join(out, "failed.png"))
     raise SystemExit("FAIL: " + what)
 
 
@@ -287,6 +330,81 @@ with tempfile.TemporaryDirectory() as d:
         until(lambda: title(h) == "big.ts - Kvasir", "the files are in the same order as on the command line")
     finally:
         p.kill()
+    # Markdown as a page, and back to the text.
+    note = os.path.join(d, "note.md")
+    sample = """# Kvasir på svenska
+
+En editor med **fet**, *kursiv*, ~~struken~~ och `kod i texten`. Läs mer på [webbplatsen](https://example.com) eller i [listan](#listor).
+
+## Listor
+
+- Första punkten är så lång att den måste brytas över flera rader, för annars syns det inte om raderna hamnar rätt under varandra i listan.
+  - En punkt inuti
+- [x] Klart
+- [ ] Kvar att göra
+1. Ett
+2. Två
+
+> Ett citat som någon har sagt.
+>
+> Med två stycken.
+
+```ts
+export function load(path: string): number {
+  return path.length * 2; // en kommentar
+}
+```
+
+| Tema | Ljust | Beskrivning |
+|---|:-:|---|
+| Aurora | Nej | Mörkblått med starka färger |
+| Aquilora | **Ja** | Vitt med `blått` |
+
+---
+
+Slut.
+"""
+    with open(note, "w", encoding="utf-8", newline="\n") as f:
+        f.write(sample)
+    os.makedirs(config, exist_ok=True)
+    for theme in ["Aurora", "Aquilora"]:
+        with open(os.path.join(config, "settings.json"), "w") as f:
+            f.write('{"theme": "%s"}' % theme)
+        p = subprocess.Popen([exe, note])
+        try:
+            h = window(p.pid)
+            until(lambda: title(h) == "note.md - Kvasir", "a Markdown file opens as text")
+            time.sleep(0.3)
+            if out:
+                shot(h, os.path.join(out, "md-text-%s.png" % theme.lower()))
+            press(h, 0x70)
+            write_text(h, "as a page")
+            u.PostMessageW(h, KEYDOWN, 0x0D, 1)
+            # The page must be there at once, and not first at the next blink of the caret.
+            time.sleep(0.15)
+            back = pixel(h, 40, 125)
+            assert any(pixel(h, x, 125) != back for x in range(186, 260)), "FAIL: the page is empty at first"
+            time.sleep(0.35)
+            if out:
+                shot(h, os.path.join(out, "md-page-%s.png" % theme.lower()))
+            # The heading must be at the top of the page, and not only its line.
+            back = pixel(h, 40, 125)
+            assert any(pixel(h, x, 125) != back for x in range(186, 260)), "FAIL: the heading is not where it should be"
+            write_text(h, "x")
+            press(h, 0x0D)
+            assert title(h) == "note.md - Kvasir", "FAIL: typing on the page changed the text"
+            print("ok   typing on the page does not change the text")
+            press(h, 0x23)
+            time.sleep(0.5)
+            if out:
+                shot(h, os.path.join(out, "md-end-%s.png" % theme.lower()))
+            press(h, 0x1B)
+            time.sleep(0.2)
+            write_text(h, "x")
+            until(lambda: title(h).startswith("•"), "Escape goes back to the text, which can be edited")
+        finally:
+            p.kill()
+    os.remove(os.path.join(config, "settings.json"))
     # Themes and settings.
     themes = os.path.join(config, "themes")
     os.makedirs(themes)

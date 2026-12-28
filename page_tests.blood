@@ -1,0 +1,193 @@
+namespace kvasir
+
+priv fn blocks_of(text: str) -> Vec<Block> { read_page(split_lines(text)) }
+
+priv fn reader(text: str) -> App {
+    let a = App.new()
+    a.docs[0].load("docs/a.md", Decoded { text: text.clone(), encoding: .Utf8, eol: .Lf })
+    a.w = 900.0
+    a.h = 600.0
+    a.prepare()
+    a
+}
+
+priv fn lay(mut a: App) {
+    let blocks = read_page(a.docs[a.tab].buf.lines)
+    a.set_page(blocks, page_words(blocks, a.font))
+}
+
+test "Markdown is read into headings, text, lists, code and tables" {
+    let b = blocks_of("# One #\n\nText that\ngoes on\n\n- a\n  - b\n- [x] c\n2. d\n\n> said\n\n```ts\nlet a = 1\n\n# not a heading\n```\n\n| A | B |\n|---|---|\n| 1 | `x|y` |\n\n---\n\nUnder\n=====\n")
+    assert b.len() == 11
+    assert b[0].part == .Head(1) && plain(b[0].bits) == "One"
+    assert b[1].part is .Text && plain(b[1].bits) == "Text that goes on" && b[1].line == 2
+    assert b[2].part is .Item && b[2].depth == 0 && b[3].depth == 1 && plain(b[3].bits) == "b"
+    assert b[4].tick is .Done && b[4].depth == 0 && plain(b[4].bits) == "c"
+    assert b[5].mark == "2."
+    assert b[6].quote == 1 && plain(b[6].bits) == "said"
+    assert b[7].part is .Code && b[7].hint == "ts" && b[7].code.len() == 3
+    assert b[8].part is .Table && b[8].rows.len() == 2 && plain(b[8].rows[1][1]) == "x|y"
+    assert b[9].part is .Rule && b[10].part == .Head(1)
+}
+
+test "marks inside a line give the text its look" {
+    let b = bits_of("a **b** *c* ***d*** `e*` ~~f~~ snake_case_name 2 * 3 * 4 \\*g\\* &lt;", 0)
+    let seen = ""
+    for x in b { seen.push("[${x.text}${if x.bold { "/b" } else { "" }}${if x.slant { "/i" } else { "" }}${if x.code { "/c" } else { "" }}${if x.gone { "/s" } else { "" }}]") }
+    assert seen == "[a ][b/b][ ][c/i][ ][d/b/i][ ][e*/c][ ][f/s][ snake_case_name 2 * 3 * 4 *g* <]"
+}
+
+test "links, pictures and addresses can be followed" {
+    let b = bits_of("[a **b**](https://x.se/a_(b) \"t\") ![logo](l.png) <https://y.se> https://z.se. [plain]", 0)
+    assert b[0].text == "a " && b[0].link == "https://x.se/a_(b)" && b[1].bold && b[1].link == b[0].link
+    assert b[3].text == "Image: logo"
+    assert b[5].link == "https://y.se" && b[7].link == "https://z.se" && b[8].text == ". [plain]"
+}
+
+test "odd Markdown never stops the reader" {
+    for text in ["", "```", "> ", "|", "|\n|-|", "- ", "[", "[](", "**", "***a", "<", "&", "\\", "#", "1.", "> > > a\n>> b", "\t\tx", "å*ä*ö", "---", "---\na: b", "`", "<!--", "- \n\n      x", "| a |\n|---|---|\n| b | c | d |"] {
+        let a = reader(text)
+        a.run(.TogglePage)
+        lay(mut a)
+        a.prepare()
+        assert a.docs[0].page.made
+    }
+    let r: u64 = 7
+    let parts = ["*", "**", "_", "`", "```\n", "[", "](", ")", "> ", "- ", "\n", "\n\n", "|", "|-|\n", "# ", "å", "word ", "<", ">", "\\", "~~", "    ", "&amp;", "1. "]
+    for _i in 0..300u64 {
+        let text = ""
+        for _k in 0..40u64 {
+            r = (r * 48271) % 2147483647
+            text.push(parts[r % parts.len()])
+        }
+        let a = reader(text)
+        a.run(.TogglePage)
+        lay(mut a)
+        assert a.docs[0].page.made
+    }
+}
+
+test "text breaks inside the page, also words that are longer than a line" {
+    let a = reader("${"some words here ".repeat(60)}\n\nhttps://x.se/${"abcdefghij".repeat(60)}\n\n| ${"cell ".repeat(80)} | b |\n|---|---|\n| c | ${"wide ".repeat(80)} |\n")
+    a.run(.TogglePage)
+    lay(mut a)
+    assert a.docs[0].page.pieces.len() > 12
+    for p in a.docs[0].page.pieces { assert p.x >= 70.0 && p.x + p.w <= 70.0 + PAGE_W + 1.0 }
+}
+
+test "the page scrolls, goes back to the same place and never changes the text" {
+    let text = ""
+    for i in 0..100u64 { text.push("## Part $i\n\nSome text.\n\n") }
+    let a = reader(text)
+    a.run(.TogglePage)
+    lay(mut a)
+    assert a.docs[0].reads() && a.max_y() > 1000.0 && a.map_w() == 0.0
+    a.update(.Text { text: "x" })
+    a.update(.Key { key: .Backspace, mods: ui.Mods {} })
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert !a.docs[0].dirty() && a.docs[0].buf.text() == text
+    a.follow("#part-50")
+    a.docs[0].y = a.docs[0].goal
+    assert a.docs[0].y > 1000.0
+    a.update(.Key { key: .Escape, mods: ui.Mods {} })
+    assert !a.docs[0].reads()
+    let line = (a.docs[0].y / a.lh()).to_u64()
+    assert line >= 198 && line <= 202
+    // A command that works on the text shows the text first.
+    a.run(.TogglePage)
+    lay(mut a)
+    a.run(.Find)
+    assert !a.docs[0].reads() && a.panel is .Find
+}
+
+test "a page is made again when the text on disk is new, and only Markdown has one" {
+    let a = reader("one\n")
+    a.run(.TogglePage)
+    assert a.page_old()
+    lay(mut a)
+    assert !a.page_old()
+    a.docs[0].load("docs/a.md", Decoded { text: "two\n", encoding: .Utf8, eol: .Lf })
+    assert a.page_old()
+    a.docs[0].lang = JSON
+    assert !a.docs[0].reads()
+    a.docs[0].reading = false
+    a.run(.TogglePage)
+    assert !a.docs[0].reading
+}
+
+test "a link finds its heading, also with Swedish letters" {
+    assert anchor("Så här: gör du (nu)") == "så-här-gör-du-nu"
+}
+
+test "links to files stay near the file and never go to another computer" {
+    assert near_path("C:/w/docs/a.md", "b%20c.md#top") == .Some("C:/w/docs/b c.md")
+    assert near_path("C:/w/docs/a.md", "../b.md") == .Some("C:/w/b.md") && near_path("C:/w/docs/a.md", "./c/b.md") == .Some("C:/w/docs/c/b.md")
+    assert near_path("C:\\w\\docs\\a.md", "./b.md") == .Some("C:\\w\\docs\\b.md")
+    for bad in ["//server/x.md", "/etc/x", "\\\\server\\x", "C:/x.md", "file:///x", "javascript:x", "#top", "%5C%5Cserver"] { assert near_path("C:/w/docs/a.md", bad) is .None }
+    assert near_path("", "b.md") is .None
+}
+
+test "the page stays at the same place when the window or the text gets another size" {
+    let text = ""
+    for i in 0..200u64 { text.push("## Part $i\n\nSome text.\n\n") }
+    let a = reader(text)
+    a.run(.TogglePage)
+    lay(mut a)
+    a.follow("#part-100")
+    a.docs[0].y = a.docs[0].goal
+    for i in 0..60u64 {
+        a.w = 900.0 - (i % 7).to_f32() * 20.0
+        lay(mut a)
+    }
+    for _i in 0..5u64 { a.run(.ZoomIn); lay(mut a) }
+    for _i in 0..9u64 { a.run(.ZoomOut); lay(mut a) }
+    a.run(.TogglePage)
+    let line = (a.docs[0].y / a.lh()).to_u64()
+    assert line >= 398 && line <= 402
+}
+
+test "a mark without its other half does not stop the ones after it" {
+    let b = bits_of("The range [0, 1) is in [the docs](https://x.se), ``a and `b`", 0)
+    assert b[1].text == "the docs" && b[1].link == "https://x.se"
+    assert b[b.len() - 1].code && b[b.len() - 1].text == "b"
+}
+
+test "addresses keep out the marks around them" {
+    let b = bits_of("Go to **https://x.se** for more, or <a.b@x.se> now", 0)
+    assert b[1].link == "https://x.se" && b[1].bold && !b[2].bold
+    assert b[3].text == "a.b@x.se" && b[3].link == "mailto:a.b@x.se"
+}
+
+test "code on one line, in a list and with tabs" {
+    let b = blocks_of("```npm install```\n\n# After\n")
+    assert b.len() == 2 && b[0].bits[0].code && b[1].part == .Head(1)
+    let c = blocks_of("1. ```bash\n   npm install\n   ```\n2. Next\n")
+    assert c.len() == 3 && c[0].part is .Item && c[1].part is .Code && c[1].code[0] == "npm install" && plain(c[2].bits) == "Next"
+    let d = blocks_of("Text\n\n\tif ok:\n\t\treturn 1\n")
+    assert d[1].code[0] == "if ok:" && d[1].code[1] == "\treturn 1"
+}
+
+test "the find bar closes when a tab with a page comes up" {
+    let a = reader("one one\n")
+    a.run(.TogglePage)
+    a.add_blank()
+    a.run(.Replace)
+    a.show(0)
+    assert a.panel is .None
+}
+
+test "links work in a file opened by its name alone" {
+    assert near_path("a.md", "b.md") == .Some("b.md") && near_path("./a.md", "c/b.md") == .Some("c/b.md")
+    assert near_path("docs/a.md", "../b.md") == .Some("b.md") && near_path("a.md", "../b.md") == .Some("../b.md")
+    assert near_path("../a.md", "../b.md") == .Some("../../b.md") && near_path("docs\\a.md", "b.md") == .Some("docs\\b.md")
+    assert near_path("a.md", "/etc/x") is .None && near_path("C:/a.md", "../../b.md") is .None && near_path("a.md", "./") is .None
+}
+
+test "code in a quote ends with the quote" {
+    let b = blocks_of("> ```\n> code\n\n# After\n")
+    assert b.len() == 2 && b[0].code.len() == 1 && b[0].code[0] == "code" && b[1].part == .Head(1) && b[1].quote == 0
+    let c = blocks_of(">     code\n\n# After\n")
+    assert c.len() == 2 && c[0].part is .Code && c[1].part == .Head(1)
+    let d = blocks_of(">     code\n    more\n")
+    assert d.len() == 2 && d[0].quote == 1 && d[1].quote == 0
+}
