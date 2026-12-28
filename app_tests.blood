@@ -100,3 +100,35 @@ test "tabs by number, a closed tab again and the word at the caret" {
     a.run(.Reopen)
     assert a.fx.is_empty()
 }
+
+test "opening does not hash the text, and every kind of edit can be undone to clean" {
+    for c in [Cmd.Duplicate, .DeleteLine, .MoveDown, .SortLines, .Upper, .TrimEnds, .Comment, .JoinLines, .LineAbove] {
+        let a = with_text("a.ts", "b \na")
+        assert a.docs[0].buf.start == 0 && a.docs[0].saved is .None && !a.docs[0].dirty()
+        a.run(c)
+        assert a.docs[0].dirty() && a.docs[0].buf.start == hash_lines(["b ", "a"])
+        a.run(.Undo)
+        assert a.docs[0].buf.text() == "b \na" && !a.docs[0].dirty()
+        a.run(.Redo)
+        assert a.docs[0].dirty()
+    }
+    let a = with_text("a.txt", "one")
+    a.paste("two\n")
+    a.update(.Text { text: "x" })
+    assert a.docs[0].dirty()
+    a.run(.Undo)
+    assert a.docs[0].dirty()
+    a.run(.Undo)
+    assert !a.docs[0].dirty()
+}
+
+test "a very long .env file is checked when asked" {
+    let text = "A=1\nB\n"
+    for i in 0..MAX_CHECKED { text.push("K$i=1\n") }
+    let a = with_text(".env", text)
+    assert a.docs[0].issues.is_empty()
+    a.run(.NextIssue)
+    assert a.docs[0].issues.len() == 1 && a.docs[0].buf.caret.line == 1
+    let b = with_text(".env", "A=1\nB\n")
+    assert b.docs[0].issues.len() == 1
+}

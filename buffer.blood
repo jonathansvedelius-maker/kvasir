@@ -32,20 +32,31 @@ pub struct Buffer {
     rev: u64 = 0
     /// First line whose highlighting may be out of date.
     dirty_from: u64 = 0
+    /// Hash of the text before the first change. Not set until there is one, so opening is quick.
+    start: u64 = 0
+}
+
+/// Hash of the text that the lines make up.
+pub fn hash_lines(lines: Vec<str>) -> u64 {
+    let h: u64 = 14695981039346656037
+    for i in 0..lines.len() {
+        if i > 0 { h = (h ^ 10).wrapping_mul(1099511628211) }
+        let s: [u8] = lines[i]
+        for c in s { h = (h ^ c.to_u64()).wrapping_mul(1099511628211) }
+    }
+    h
 }
 
 pub fn split_lines(text: str) -> Vec<str> {
-    let out: Vec<str> = []
     let bytes: [u8] = text
+    let out = Vec.with_capacity<str>(std.bytes.count_byte(bytes, '\n') + 1)
     let from: u64 = 0
-    for i in 0..bytes.len() {
-        if bytes[i] == '\n' {
-            out.push(text[from..i].clone())
-            from = i + 1
-        }
+    loop {
+        let to = std.bytes.find_byte(bytes, from, bytes.len(), '\n')
+        out.push(text[from..to].clone())
+        if to == bytes.len() { return out }
+        from = to + 1
     }
-    out.push(text[from..].clone())
-    out
 }
 
 pub fn Buffer.from_text(text: str) -> Buffer { Buffer { lines: split_lines(text) } }
@@ -94,6 +105,7 @@ pub fn Buffer.slice(b: Buffer, from: Pos, to: Pos) -> str {
 
 /// Replaces `from..to` without touching history. Returns the end of the inserted text.
 priv fn Buffer.splice(mut b: Buffer, from: Pos, to: Pos, text: str) -> Pos {
+    if b.rev == 0 { b.start = hash_lines(b.lines) }
     let parts = split_lines(text)
     let n = parts.len()
     let tail = b.lines[to.line][to.col..].clone()
@@ -326,14 +338,19 @@ pub fn Buffer.match_bracket(b: Buffer) -> Option<(Pos, Pos)> {
 }
 
 priv const SCAN_LINES: u64 = 2000
+/// The search runs in every frame, and one line can be the whole file.
+priv const SCAN_BYTES: u64 = 262_144
 
 priv fn Buffer.scan_fwd(b: Buffer, from: Pos, open: u8, close: u8) -> Option<(Pos, Pos)> {
     let depth: u64 = 0
+    let left = SCAN_BYTES
     let line = from.line
     while line < b.lines.len() && line < from.line + SCAN_LINES {
         let s: [u8] = b.lines[line]
         let i = if line == from.line { from.col } else { 0 }
         while i < s.len() {
+            if left == 0 { return .None }
+            left -= 1
             if s[i] == open { depth += 1 }
             if s[i] == close {
                 depth -= 1
@@ -348,11 +365,14 @@ priv fn Buffer.scan_fwd(b: Buffer, from: Pos, open: u8, close: u8) -> Option<(Po
 
 priv fn Buffer.scan_back(b: Buffer, from: Pos, open: u8, close: u8) -> Option<(Pos, Pos)> {
     let depth: u64 = 0
+    let left = SCAN_BYTES
     let line = from.line
     loop {
         let s: [u8] = b.lines[line]
         let i = if line == from.line { from.col + 1 } else { s.len() }
         while i > 0 {
+            if left == 0 { return .None }
+            left -= 1
             i -= 1
             if s[i] == close { depth += 1 }
             if s[i] == open {

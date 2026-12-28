@@ -58,6 +58,12 @@ test "brackets match across lines" {
     assert b.match_bracket() == .Some((Pos { line: 0, col: 1 }, Pos { line: 2, col: 1 }))
 }
 
+fn decode(raw: [u8]) -> Decoded {
+    let own = std.bytes.Bytes.with_capacity(raw.len())
+    own.push_bytes(raw)
+    decode_vec(std.bytes.Bytes.into_vec(move own))
+}
+
 fn same_bytes(raw: [u8]) -> bool {
     let d = decode(raw)
     match encode(d.text, d.encoding, d.eol) { .Ok(v) => v.view_of() == raw, .Err(_) => false }
@@ -79,4 +85,54 @@ test "mixed endings and unmappable characters are reported" {
     assert decode(b"a\r\nb\nc\r\n").mixed
     assert decode(b"a\x00b").binary
     assert encode("a→b", .Win1252, .Lf) is .Err(_)
+}
+
+test "lines are split at every line feed" {
+    assert split_lines("") == [""]
+    assert split_lines("\n") == ["", ""]
+    assert split_lines("a\nå longer line than a short text holds\n\nb\r") == ["a", "å longer line than a short text holds", "", "b\r"]
+}
+
+test "the hash tells line breaks apart" {
+    assert hash_lines(["a", "b"]) != hash_lines(["ab"])
+    assert hash_lines(["a", ""]) != hash_lines(["a"])
+    assert hash_lines(["a\nb"]) == hash_lines(["a", "b"])
+}
+
+test "the search for a bracket stops in a very long line" {
+    let near = "{${"x".repeat(200_000)}}"
+    let b = Buffer.from_text(near)
+    assert b.match_bracket() == .Some((Pos {}, Pos { line: 0, col: 200_001 }))
+    b.caret = b.end()
+    assert b.match_bracket() == .Some((Pos {}, Pos { line: 0, col: 200_001 }))
+    b = Buffer.from_text("{${"x".repeat(300_000)}}")
+    assert b.match_bracket() is .None
+    b.caret = b.end()
+    assert b.match_bracket() is .None
+}
+
+fn units(text: str, big: bool) -> Vec<u8> {
+    match encode(text, if big { .Utf16Be } else { .Utf16Le }, .Lf) { .Ok(v) => move v, .Err(_) => [] }
+}
+
+test "line endings and NUL are found in every encoding" (seed: u64, mut t: std.Tape) {
+    let bits = ["\r\n", "\n", "\r", "\r\r\n", "a", "é", "a longer run of plain letters", "\0"]
+    let text = ""
+    for _ in 0..t.pick(12) { text.push(bits[t.pick(bits.len())]) }
+    let crlf = text.split("\r\n").len() - 1
+    let lf = text.split("\n").len() - 1 - crlf
+    let whole = std.bytes.of_str(text)
+    let mark = std.bytes.of_str("\u{FEFF}$text")
+    // The last byte is not UTF-8, so this is read as Windows-1252.
+    let west: Vec<u8> = match encode("$text€é", .Win1252, .Lf) { .Ok(v) => move v, .Err(_) => [] }
+    for d in [decode(whole), decode(mark), decode(units(text, false)), decode(units(text, true)), decode(west)] {
+        let want = text.replace("\r\n", "\n")
+        if d.encoding is .Win1252 { want.push("€é") }
+        assert d.text == want
+        assert d.eol == (if crlf > lf { Eol.Crlf } else { Eol.Lf })
+        assert d.mixed == (crlf > 0 && lf > 0)
+        assert d.binary == text.contains("\0")
+    }
+    assert decode(whole).encoding == .Utf8 && decode(mark).encoding == .Utf8Bom && decode(west).encoding == .Win1252
+    assert decode(units(text, false)).encoding == .Utf16Le && decode(units(text, true)).encoding == .Utf16Be
 }

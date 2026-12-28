@@ -98,7 +98,7 @@ test "settings are kept and read back" {
         assert !a.check_settings()
         a.run(.ZoomIn)
         a.run(.ToggleMinimap)
-        a.run(.ToggleTheme)
+        a.use_theme(1)
         a.fonts = ["Alpha Mono", "Beta Mono"]
         a.open_panel(.Font)
         a.update(.Key { key: .Down, mods: ui.Mods {} })
@@ -257,4 +257,10 @@ test "a theme of your own keeps its name when the app gets one with the same" {
         b.load_settings()
         assert b.theme == 4
     }
+}
+
+test "the command for light or dark opens the list of themes" {
+    let a = fresh()
+    a.run(.ToggleTheme)
+    assert a.fx.len() == 1 && a.fx[0] is .Themes
 }
