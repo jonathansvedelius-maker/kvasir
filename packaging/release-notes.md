@@ -2,12 +2,12 @@ A code editor for Windows and Mac that opens `.env` files directly.
 
 New in this version:
 
-- Markdown files open as pages. Press Escape to edit the text, and Ctrl+Shift+V (⇧⌘V on a Mac) to go back. You can turn this off in the settings.
-- Pages show your own pictures. You can search a page, and select and copy from it. Every code block has a button that copies the code.
-- A link can go to a heading in another file, and the page changes when another program changes the file.
-- The new theme Aurora Light. Aurora and Aurora Light have moving northern lights behind the page.
-- Kvasir can follow the light or dark mode of the computer, with one theme for each.
-- On Windows, files you open go to the window that is already open.
+- Right-click in the text to cut, copy, paste and more. Right-click a tab to close it. On a Mac, Control and click works too.
+- Tabs keep names you can read. Files that do not fit are behind a button beside the tabs.
+- If another program has changed a file, Enter no longer saves over that version.
+- Closing a tab no longer marks the file beside it as unsaved.
+- Lists fit small windows and show when there is more to scroll to.
+- Shorter texts, and warnings that are easier to see.
 
 **Windows 10 and 11:** download the `setup.exe` file and run it. It needs no administrator rights. The app is not signed, so Windows may warn you. Choose **More info**, then **Run anyway**.
 

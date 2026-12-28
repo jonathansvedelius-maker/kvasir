@@ -82,6 +82,43 @@ line=$(grep -n Z "$d/tall.txt" | cut -d: -f1)
 [[ "${line:-0}" -gt 40 ]] || { echo "FAIL the trackpad did not scroll down: line ${line:-none}"; exit 1; }
 echo "ok   a trackpad scrolls down although it also moves sideways"
 
+# The right-click menu, with the right button and with Control and a click. The second line of it copies.
+# The toolbar of macOS lies over the first line, but not over the second.
+printf 'first line\nsecond line\n' > "$d/menu.txt"
+open -a "$app" "$d/menu.txt"
+until_title "menu.txt - Kvasir" "a file for the right-click menu opens"
+cat > "$d/menu.swift" <<'SWIFT'
+import CoreGraphics
+import Foundation
+let b = CommandLine.arguments[1].split(separator: ",").map { Double($0)! }
+let right = CommandLine.arguments[2] == "right"
+let at = CGPoint(x: b[0] + Double(CommandLine.arguments[3])!, y: b[1] + Double(CommandLine.arguments[4])!)
+for type in [CGEventType.mouseMoved, right ? .rightMouseDown : .leftMouseDown, right ? .rightMouseUp : .leftMouseUp] {
+    let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: right ? .right : .left)
+    if !right && type != .mouseMoved { e?.flags = .maskControl }
+    e?.post(tap: .cghidEventTap)
+    usleep(100_000)
+}
+SWIFT
+for try in "right 48 first" "control 48 first" "right 72 second" "control 72 second"; do
+  read -r way y line <<< "$try"
+  printf 'nothing' | pbcopy
+  swift "$d/menu.swift" "$box" "$way" 200 "$y"
+  sleep 0.5
+  screencapture -x "$out/mac-menu-$way-$line.png" || true
+  press 'key code 125'
+  press 'key code 125'
+  press 'key code 36'
+  for _ in $(seq 20); do [[ "$(pbpaste)" == "$line line" ]] && break; sleep 0.25; done
+  [[ "$(pbpaste)" == "$line line" ]] || { echo "FAIL the menu ($way, $line line): the clipboard has '$(pbpaste)'"; exit 1; }
+  echo "ok   the right-click menu copies ($way, $line line)"
+done
+swift "$d/menu.swift" "$box" right 130 20
+until_title ".env - Kvasir" "a right click on a tab brings it to the front"
+sleep 0.5
+screencapture -x "$out/mac-menu-tab.png" || true
+press 'key code 53'
+
 printf '# Kvasir\n\nText with **bold**, *slanted* and `code`.\n\n- [x] done\n- a [link](https://example.com)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n' > "$d/note.md"
 open -a "$app" "$d/note.md"
 until_title "note.md - Kvasir" "a Markdown file opens"

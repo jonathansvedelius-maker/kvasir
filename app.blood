@@ -16,6 +16,11 @@ priv const WHEEL: f32 = 20.0
 /// Height of one line in the minimap.
 pub const MAP_LINE: f32 = 3.0
 pub const PANEL_ROWS: u64 = 11
+/// A tab is never narrower than this. The files that do not fit are in the list of open files.
+pub const TAB_MIN: f32 = 120.0
+pub const TAB_MAX: f32 = 210.0
+/// The button that opens that list.
+pub const MORE_W: f32 = 70.0
 pub const FONT_SIZE: f32 = 13.5
 
 /// What the loop has to do outside the app.
@@ -50,6 +55,11 @@ pub enum Msg {
     Release
     /// The middle button.
     Middle { x: f32, y: f32 }
+    /// The right button in the text or on the page, and on a tab.
+    Menu { x: f32, y: f32 }
+    TabMenu { tab: u64, x: f32 }
+    MenuPick(u64)
+    CloseMenu
     /// What the mouse is over on a page.
     Hover(Hot)
     /// The copy button of a block of code on a page.
@@ -207,12 +217,15 @@ pub fn Doc.prepare(mut d: Doc, from: u64, n: u64) {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Panel { None, Find, Palette, Lang, Encoding, GoTo, Settings, Theme, Font }
+pub enum Panel { None, Find, Palette, Files, Lang, Encoding, GoTo, Settings, Theme, Font }
 
 pub struct Row { label: str, hint: str, id: u64, score: u64 = 0 }
 
 @derive(Copy, Eq, Show)
 pub enum Ask { None, Unsaved(u64), Changed(u64) }
+
+/// The answer Enter gives. It never replaces what another program saved.
+pub fn Ask.usual(a: Ask) -> u8 { if a is .Changed(_) { 2 } else { 0 } }
 
 @derive(Copy, Eq)
 priv enum Grab { None, Text, Map, Bar, Page }
@@ -220,11 +233,15 @@ priv enum Grab { None, Text, Map, Bar, Page }
 pub struct App {
     docs: Vec<Doc>
     tab: u64 = 0
+    /// The first tab on screen when not all of them fit.
+    tabs_from: u64 = 0
     untitled: u64 = 1
     /// Files of closed tabs, the last one closed at the end.
     closed: Vec<str> = []
     fx: Vec<Fx> = []
     panel: Panel = .None
+    /// The right-click menu, while it is open.
+    menu: Option<Menu> = .None
     /// First and second line of the panel. The second is the replacement.
     input: Buffer
     with: Buffer
@@ -325,6 +342,9 @@ pub fn App.is_blank(a: App, tab: u64) -> bool {
 
 pub fn App.show(mut a: App, tab: u64) {
     a.tab = tab
+    a.menu = .None
+    // Its rows are the tabs as they were.
+    if a.panel is .Files { a.panel = .None }
     // A page can be searched but not changed.
     if a.panel is .Find && a.replacing && a.docs[tab].reads() { a.panel = .None }
     a.hot = .None
@@ -414,7 +434,7 @@ priv fn App.toggle_follow(mut a: App) {
         a.night = move other
     }
     let _ = a.apply_system()
-    a.say("Light: ${a.day}. Dark: ${a.night}. A theme you choose is kept for the mode the system is in", false)
+    a.say("Light: ${a.day}. Dark: ${a.night}", false)
 }
 
 /// The value next to a row in the settings panel.
@@ -422,7 +442,7 @@ priv fn App.setting(a: App, c: Cmd) -> str {
     match c {
         .PickTheme => a.themes[a.theme].name.clone()
         .PickFont => if a.face.is_empty() { "Standard" } else { a.face.clone() }
-        .ZoomReset => "Now ${a.font} pt"
+        .ZoomReset => "${a.font} pt"
         .ToggleMinimap => if a.map { "On" } else { "Off" }
         .FollowSystem => if a.follow { "On" } else { "Off" }
         .MarkdownPage => if a.as_page { "On" } else { "Off" }
@@ -435,7 +455,36 @@ priv fn App.setting(a: App, c: Cmd) -> str {
 pub fn App.cw(a: App) -> f32 { a.font * a.ratio }
 pub fn App.lh(a: App) -> f32 { std.f32.round(a.font * 1.58) }
 pub fn App.edit_h(a: App) -> f32 { std.num.max<f32>(a.h - TABS_H - STATUS_H, 40.0) }
-pub fn App.map_w(a: App) -> f32 { if a.map && !a.docs[a.tab].reads() && a.w > 620.0 { MAP_W } else { 0.0 } }
+/// The minimap is there when there is more text than the window shows.
+pub fn App.map_w(a: App) -> f32 { if a.map && !a.docs[a.tab].reads() && a.w > 620.0 && a.docs[a.tab].buf.lines.len().to_f32() * a.lh() > a.edit_h() { MAP_W } else { 0.0 } }
+
+/// The narrowest window. The window buttons on a Mac take room from the tabs, so it is wider there.
+pub fn min_w(lights: f32) -> f32 { 414.0 + lights }
+
+/// Room for tabs. The rest is for the buttons, and for the window buttons on a Mac.
+priv fn App.tabs_room(a: App, lights: f32) -> f32 { a.w - 178.0 - lights - (if a.docs[a.tab].lang == ENV { 31.0 } else { 0.0 }) }
+
+/// How many tabs there is room for, and how wide each one is.
+pub fn App.tabs_fit(a: App, lights: f32) -> (u64, f32) {
+    let n = a.docs.len()
+    let room = a.tabs_room(lights)
+    if n.to_f32() * TAB_MIN <= room { return (n, std.num.min<f32>(room / n.to_f32(), TAB_MAX)) }
+    let left = room - MORE_W
+    let fit = std.num.max<u64>(std.num.max<f32>(left / TAB_MIN, 1.0).to_u64(), 1)
+    if fit >= n { return (n, std.num.max<f32>(room / n.to_f32(), 60.0)) }
+    (fit, std.num.min<f32>(left / fit.to_f32(), TAB_MAX))
+}
+
+/// Keeps the open tab on screen, and moves the others no more than needed.
+pub fn App.keep_tab(mut a: App, lights: f32) {
+    let (fit, _) = a.tabs_fit(lights)
+    if a.tab < a.tabs_from { a.tabs_from = a.tab }
+    if a.tab >= a.tabs_from + fit { a.tabs_from = a.tab + 1 - fit }
+    if a.tabs_from + fit > a.docs.len() { a.tabs_from = a.docs.len() - fit }
+}
+
+/// How many rows of a list the window has room for.
+pub fn App.list_rows(a: App) -> u64 { std.num.min<u64>(std.num.max<f32>((a.h - TABS_H - 90.0) / 34.0, 1.0).to_u64(), PANEL_ROWS) }
 
 pub fn App.gutter(a: App) -> f32 {
     let n = a.docs[a.tab].buf.lines.len()
@@ -676,7 +725,7 @@ pub fn App.copy_y(a: App, c: CodeBox) -> f32 {
 }
 
 /// The link at a point on the page.
-priv fn App.link_at(a: App, x: f32, y: f32) -> str {
+pub fn App.link_at(a: App, x: f32, y: f32) -> str {
     let at = y + a.docs[a.tab].y
     for p in a.docs[a.tab].page.pieces {
         if !p.link.is_empty() && x >= p.x - 3.0 && x <= p.x + p.w + 3.0 && at >= p.y && at <= p.y + p.h { return p.link.clone() }
@@ -712,7 +761,7 @@ priv fn App.page_key(mut a: App, key: ui.KeyIn, m: ui.Mods) {
         .Space => a.scroll(if m.shift { at - screen } else { at + screen }, false)
         .Home => a.scroll(0.0, false)
         .End => a.scroll(a.max_y(), false)
-        .Enter | .Backspace | .Delete | .Tab => if !ctrl { a.say("This is the page. Press Escape to edit the text", false) }
+        .Enter | .Backspace | .Delete | .Tab => if !ctrl { a.say("Press Escape to edit the text", false) }
         _ => ()
     }
 }
@@ -806,6 +855,7 @@ pub fn App.moving(a: App) -> bool {
 
 /// Brings every cache up to date. Runs before each frame, so drawing only reads.
 pub fn App.prepare(mut a: App) {
+    a.keep_tab(lights())
     if a.docs[a.tab].y > a.max_y() { a.scroll(a.docs[a.tab].goal, true) }
     let from = a.map_from()
     let first = (a.docs[a.tab].y / a.lh()).to_u64()
@@ -849,6 +899,8 @@ pub fn App.open_panel(mut a: App, p: Panel) {
     a.list()
     if p is .Theme { for i in 0..a.rows.len() { if a.rows[i].id == a.theme { a.pick = i } } }
     if p is .Font { for i in 0..a.rows.len() { if a.rows[i].id > 0 && a.fonts[a.rows[i].id - 1] == a.face { a.pick = i } } }
+    if p is .Files { a.pick = a.tab }
+    if p is .Encoding { for i in 0..a.rows.len() { if ENCODINGS[a.rows[i].id] == a.docs[a.tab].encoding { a.pick = i } } }
     if p is .Lang { for i in 0..a.rows.len() { if a.rows[i].id == a.docs[a.tab].lang { a.pick = i } } }
 }
 
@@ -863,6 +915,13 @@ priv fn App.list(mut a: App) {
             let (name, keys) = COMMANDS[i].shown(mac())
             if fuzzy(name, typed) is .Some(score) { rows.push(Row { label: move name, hint: move keys, id: i, score }) }
         }
+        .Files => for i in 0..a.docs.len() {
+            if fuzzy(a.docs[i].name, typed) is .Some(score) {
+                // The folder tells files with the same name apart.
+                let hint = if a.docs[i].dirty() { "Not saved" } else if folder(a.docs[i].path) is .Some(dir) { file_name(dir) } else { "" }
+                rows.push(Row { label: a.docs[i].name.clone(), hint, id: i, score })
+            }
+        }
         .Lang => for i in 0..LANGS {
             let l = lang(i)
             if fuzzy(l.name, typed) is .Some(score) { rows.push(Row { label: l.name.clone(), hint: if i == a.docs[a.tab].lang { "Current" } else { "" }, id: i, score }) }
@@ -872,8 +931,11 @@ priv fn App.list(mut a: App) {
             if fuzzy(name, typed) is .Some(score) { rows.push(Row { label: move name, hint: if ENCODINGS[i] == a.docs[a.tab].encoding { "Current" } else { "" }, id: i, score }) }
         }
         .Settings => for i in 0..SETTINGS.len {
-            let name = SETTINGS[i].info().0
-            if fuzzy(name, typed) is .Some(score) { rows.push(Row { label: move name, hint: a.setting(SETTINGS[i]), id: i, score }) }
+            let name = SETTINGS[i].setting_name()
+            // The long name finds it too.
+            let found = fuzzy(name, typed)
+            if found is .None { found = fuzzy(SETTINGS[i].info().0, typed) }
+            if found is .Some(score) { rows.push(Row { label: move name, hint: a.setting(SETTINGS[i]), id: i, score }) }
         }
         .Theme => for i in 0..a.themes.len() {
             if fuzzy(a.themes[i].name, typed) is .Some(score) { rows.push(Row { label: a.themes[i].name.clone(), hint: if i == a.theme { "Current" } else if a.themes[i].dark { "Dark" } else { "Light" }, id: i, score }) }
@@ -897,7 +959,7 @@ priv fn App.list(mut a: App) {
 }
 
 /// First row on screen in a list panel.
-pub fn App.rows_from(a: App) -> u64 { if a.pick >= PANEL_ROWS { a.pick + 1 - PANEL_ROWS } else { 0 } }
+pub fn App.rows_from(a: App) -> u64 { if a.pick >= a.list_rows() { a.pick + 1 - a.list_rows() } else { 0 } }
 
 priv fn App.search(mut a: App, jump: bool) {
     a.query.text = a.input.lines[0].clone()
@@ -983,6 +1045,7 @@ priv fn App.accept(mut a: App) {
     match was {
         .Palette => a.run(COMMANDS[id])
         .Settings => a.run(SETTINGS[id])
+        .Files => a.show(id)
         .Theme => a.use_theme(id)
         .Font => {
             a.face = if id == 0 { "" } else { a.fonts[id - 1].clone() }
@@ -1091,7 +1154,11 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Save => a.fx.push(.Save { tab: t })
         .SaveAs => a.fx.push(.SaveAs { tab: t })
         .SaveAll => for i in 0..a.docs.len() { if a.docs[i].dirty() { a.fx.push(.Save { tab: i }) } }
-        .CloseTab => a.close(t)
+        .CloseTab => {
+            // Another file can have this place now, and it has not been changed.
+            a.close(t)
+            return
+        }
         .NextTab => a.show((t + 1) % a.docs.len())
         .PrevTab => a.show((t + a.docs.len() - 1) % a.docs.len())
         .Undo => {
@@ -1137,6 +1204,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         }
         .GoTo => a.open_panel(.GoTo)
         .Palette => a.open_panel(.Palette)
+        .Files => a.open_panel(.Files)
         .PickLang => a.open_panel(.Lang)
         .PickEncoding => a.open_panel(.Encoding)
         .Format => a.format_doc()
@@ -1167,7 +1235,6 @@ pub fn App.run(mut a: App, c: Cmd) {
         .ZoomIn => a.zoom(1.0)
         .ZoomOut => a.zoom(-1.0)
         .ZoomReset => a.zoom(FONT_SIZE - a.font)
-        .ToggleTheme => a.fx.push(.Themes)
         .ToggleMinimap => {
             a.map = !a.map
             a.unkept = true
@@ -1187,7 +1254,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .MakeDefault => a.fx.push(.MakeDefault)
         .CopyThemeGuide => {
             a.fx.push(.Copy { text: theme_guide(a.themes[a.theme]) })
-            a.say("Copied. Paste it to an AI and write what you want. Then copy the answer and choose Add theme from clipboard", false)
+            a.say("Copied. Paste it to an AI, copy the answer, then choose Add theme from clipboard", false)
         }
         .CopyPath => if a.docs[t].path.is_empty() { a.say("Save the file first", false) } else { a.fx.push(.Copy { text: a.docs[t].path.clone() }) }
         .Reveal => if a.docs[t].path.is_empty() { a.say("Save the file first", false) } else { a.fx.push(.Reveal { path: a.docs[t].path.clone() }) }
@@ -1199,7 +1266,7 @@ pub fn App.run(mut a: App, c: Cmd) {
             follow = false
         }
         .GoBracket => {
-            if !a.docs[t].buf.go_bracket() { a.say("Put the caret next to a bracket first", false) }
+            if !a.docs[t].buf.go_bracket() { a.say("Put the cursor next to a bracket first", false) }
             a.reveal(true)
         }
         .JoinLines => a.docs[t].buf.join()
@@ -1220,7 +1287,7 @@ priv fn App.find_word(mut a: App) {
         a.docs[a.tab].buf.anchor = from
     }
     if from == to || from.line != to.line {
-        a.say(if a.docs[a.tab].reads() { "Select a word first" } else { "Put the caret in a word first" }, false)
+        a.say(if a.docs[a.tab].reads() { "Select a word first" } else { "Put the cursor in a word first" }, false)
         return
     }
     a.query = Query { text: a.chosen(), case: a.query.case }
@@ -1238,7 +1305,7 @@ priv fn App.zoom(mut a: App, by: f32) {
 }
 
 /// The selected text.
-priv fn App.chosen(a: App) -> str {
+pub fn App.chosen(a: App) -> str {
     let (from, to) = a.sel()
     if a.docs[a.tab].reads() { a.docs[a.tab].page.slice(from, to) } else { a.docs[a.tab].buf.slice(from, to) }
 }
@@ -1348,8 +1415,8 @@ priv fn App.panel_key(mut a: App, key: ui.KeyIn, m: ui.Mods) {
         .Tab => if a.panel is .Find && a.replacing { a.second = !a.second }
         .Up => if a.panel is .Find { a.run(.FindPrev) } else if a.pick > 0 { a.pick -= 1 }
         .Down => if a.panel is .Find { a.run(.FindNext) } else if a.pick + 1 < a.rows.len() { a.pick += 1 }
-        .PageUp => a.pick = if a.pick > PANEL_ROWS { a.pick - PANEL_ROWS } else { 0 }
-        .PageDown => if a.rows.len() > 0 { a.pick = std.num.min<u64>(a.pick + PANEL_ROWS, a.rows.len() - 1) }
+        .PageUp => a.pick = if a.pick > a.list_rows() { a.pick - a.list_rows() } else { 0 }
+        .PageDown => if a.rows.len() > 0 { a.pick = std.num.min<u64>(a.pick + a.list_rows(), a.rows.len() - 1) }
         .Space => if !m.cmd && !m.ctrl { a.panel_text(" ") }
         _ => {
             if keymap(key, m) is .Some(c) {
@@ -1407,10 +1474,11 @@ priv fn is_prose(l: u64) -> bool { lang(l).kind is .Plain || lang(l).kind is .Ma
 pub fn App.update(mut a: App, move msg: Msg) {
     // A question on screen takes every key.
     if !(a.ask is .None) {
+        a.menu = .None
         match msg {
             .Answer(n) => a.answer(n)
             .Key { key, .. } => match key {
-                .Enter => a.answer(0)
+                .Enter => a.answer(a.ask.usual())
                 .Escape => a.answer(2)
                 _ => ()
             }
@@ -1421,6 +1489,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         }
         return
     }
+    if a.menu_msg(msg) { return }
     match msg {
         .Run(c) => a.run(c)
         .Key { key, mods } => {
@@ -1434,7 +1503,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
             }
             let t = a.tab
             if a.docs[t].reads() {
-                if text == " " { a.page_key(.Space, ui.Mods {}) } else { a.say("This is the page. Press Escape to edit the text", false) }
+                if text == " " { a.page_key(.Space, ui.Mods {}) } else { a.say("Press Escape to edit the text", false) }
                 return
             }
             if is_prose(a.docs[t].lang) { a.docs[t].buf.type_text(text) } else { a.docs[t].buf.type_pairs(text, a.docs[t].unit.clone()) }
@@ -1446,6 +1515,9 @@ pub fn App.update(mut a: App, move msg: Msg) {
             let link = a.link_at(x, y)
             if !link.is_empty() { a.follow(link) }
         }
+        .Menu { x, y } => if a.grab is .None { a.text_menu(x, y) }
+        .TabMenu { tab, x } => a.tab_menu(tab, x)
+        .MenuPick(_) | .CloseMenu => ()
         .Hover(hot) => a.hot = hot
         .CopyCode(i) => if i < a.docs[a.tab].page.codes.len() {
             a.fx.push(.Copy { text: a.docs[a.tab].page.codes[i].text.clone() })

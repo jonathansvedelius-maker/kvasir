@@ -1,0 +1,132 @@
+namespace kvasir
+
+/// What a line in the right-click menu does.
+@derive(Eq, Show)
+pub enum Act { Do(Cmd), Follow(str), CopyLink(str) }
+
+pub struct Choice {
+    label: str
+    hint: str = ""
+    act: Act
+    /// The first line of a new group.
+    group: bool = false
+}
+
+/// The menu that the right mouse button opens. `x` and `y` are its corner in the window.
+pub struct Menu {
+    x: f32
+    y: f32
+    choices: Vec<Choice> = []
+    /// The line that the arrow keys are at.
+    pick: Option<u64> = .None
+}
+
+pub const MENU_W: f32 = 270.0
+pub const MENU_ROW: f32 = 28.0
+/// Room around the lines, and the line between two groups.
+pub const MENU_PAD: f32 = 5.0
+pub const MENU_GAP: f32 = 9.0
+
+pub fn Menu.h(m: Menu) -> f32 {
+    let h = MENU_PAD * 2.0 + m.choices.len().to_f32() * MENU_ROW
+    for c in m.choices { if c.group { h += MENU_GAP } }
+    h
+}
+
+priv fn Menu.add(mut m: Menu, c: Cmd, label: str, group: bool) {
+    let (name, hint) = c.shown(mac())
+    m.choices.push(Choice { label: if label.is_empty() { name } else { label.clone() }, hint, act: .Do(c), group })
+}
+
+/// Opens the menu for the text or the page. `x` and `y` are inside the editor.
+pub fn App.text_menu(mut a: App, x: f32, y: f32) {
+    a.blink = 0
+    a.link = ""
+    let t = a.tab
+    let m = Menu { x, y: y + TABS_H }
+    if a.docs[t].reads() {
+        let link = a.link_at(x, y)
+        if !link.is_empty() {
+            m.choices.push(Choice { label: "Open link", act: .Follow(link.clone()) })
+            if !link.starts_with("#") { m.choices.push(Choice { label: "Copy link", act: .CopyLink(link) }) }
+        }
+        let some = !a.chosen().is_empty()
+        let more = !m.choices.is_empty()
+        if some { m.add(.Copy, "", more) }
+        m.add(.SelectAll, "", more && !some)
+        m.add(.Find, "", false)
+        m.add(.TogglePage, "Show text", true)
+    } else {
+        // A click in the selection keeps it, and any other moves the caret there.
+        let p = a.at(x, y)
+        let (from, to) = a.docs[t].buf.sel()
+        if !a.docs[t].buf.has_sel() || p.before(from) || to.before(p) { a.docs[t].buf.go(p, false) }
+        let some = a.docs[t].buf.has_sel()
+        m.add(.Cut, if some { "" } else { "Cut line" }, false)
+        m.add(.Copy, if some { "" } else { "Copy line" }, false)
+        m.add(.Paste, "", false)
+        m.add(.SelectAll, "", true)
+        if !lang(a.docs[t].lang).comment.is_empty() { m.add(.Comment, "", true) }
+        if a.docs[t].lang == MARKDOWN { m.add(.TogglePage, "Show page", true) }
+    }
+    a.menu = .Some(m)
+}
+
+/// Opens the menu for a tab, which comes to the front first.
+pub fn App.tab_menu(mut a: App, i: u64, x: f32) {
+    if i >= a.docs.len() { return }
+    if i != a.tab { a.show(i) }
+    let m = Menu { x, y: TABS_H - 4.0 }
+    m.add(.CloseTab, "", false)
+    if !a.docs[i].path.is_empty() {
+        m.add(.CopyPath, "", true)
+        m.add(.Reveal, "", false)
+    }
+    a.menu = .Some(m)
+}
+
+priv fn App.menu_do(mut a: App, i: u64) {
+    let .Some(m) = std.mem.replace(mut a.menu, .None) else { return }
+    if i >= m.choices.len() { return }
+    match m.choices[i].act {
+        .Do(c) => {
+            // The menu belongs to the text, so the text must not land in the search field.
+            if c is .Paste && a.panel is .Find { a.panel = .None }
+            a.run(c)
+        }
+        .Follow(link) => a.follow(link)
+        .CopyLink(link) => a.fx.push(.Copy { text: link.clone() })
+    }
+}
+
+/// Gives the menu what happens while it is open. Returns true when nothing else should see it.
+pub fn App.menu_msg(mut a: App, msg: Msg) -> bool {
+    let .Some(m) = a.menu else { return false }
+    let n = m.choices.len()
+    let pick = m.pick
+    match msg {
+        .MenuPick(i) => a.menu_do(i)
+        .CloseMenu | .Wheel { .. } => a.menu = .None
+        .Key { key, .. } => match key {
+            .Escape => a.menu = .None
+            .Down => a.menu_at(if pick is .Some(i) { (i + 1) % n } else { 0 })
+            .Up => a.menu_at(if pick is .Some(i) { (i + n - 1) % n } else { n - 1 })
+            .Enter => if pick is .Some(i) { a.menu_do(i) } else { a.menu = .None }
+            _ => {
+                a.menu = .None
+                return false
+            }
+        }
+        // The mouse button comes up after it has opened the menu.
+        .Release | .Near(_) | .Hover(_) | .Focused => return false
+        _ => {
+            a.menu = .None
+            return false
+        }
+    }
+    true
+}
+
+priv fn App.menu_at(mut a: App, i: u64) {
+    if std.mem.replace(mut a.menu, .None) is .Some(m) { a.menu = .Some(Menu { x: m.x, y: m.y, choices: m.choices, pick: .Some(i) }) }
+}

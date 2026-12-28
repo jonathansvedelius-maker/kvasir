@@ -8,9 +8,9 @@ pub enum Cmd {
     Find, Replace, FindNext, FindPrev, GoTo, Palette
     Format, Comment, Duplicate, DeleteLine, MoveUp, MoveDown, SortLines, Upper, Lower, TrimEnds
     PickLang, PickEncoding, ToggleEol, NextIssue, ToggleMask
-    ZoomIn, ZoomOut, ZoomReset, ToggleTheme, ToggleMinimap
+    ZoomIn, ZoomOut, ZoomReset, ToggleMinimap
     CopyPath, Reveal, Quit
-    Reopen, FindWord, GoBracket, JoinLines, LineBelow, LineAbove
+    Reopen, Files, FindWord, GoBracket, JoinLines, LineBelow, LineAbove
     Settings, PickTheme, PickFont, EditTheme, CopyThemeGuide, PasteTheme, SettingsFile, MakeDefault, TogglePage, FollowSystem, MarkdownPage
     /// Goes to a tab by its place, counted from 0. The last one also answers to 9.
     GoTab(u64)
@@ -23,14 +23,25 @@ pub fn mac() -> bool { std.os.macos() }
 pub const COMMANDS: [Cmd; 57] = [
     .Open, .Save, .SaveAs, .SaveAll, .New, .CloseTab, .Format, .Find, .Replace, .GoTo,
     .Comment, .Duplicate, .DeleteLine, .MoveUp, .MoveDown, .SortLines, .TrimEnds, .Upper, .Lower,
-    .TogglePage, .PickLang, .PickEncoding, .ToggleEol, .NextIssue, .ToggleMask, .ToggleTheme, .ToggleMinimap,
+    .TogglePage, .PickLang, .PickEncoding, .ToggleEol, .NextIssue, .ToggleMask, .ToggleMinimap,
     .ZoomIn, .ZoomOut, .ZoomReset, .Undo, .Redo, .Cut, .Copy, .Paste, .SelectAll,
-    .NextTab, .PrevTab, .Reopen, .FindWord, .GoBracket, .JoinLines, .LineBelow, .LineAbove, .CopyPath, .Reveal,
+    .Files, .NextTab, .PrevTab, .Reopen, .FindWord, .GoBracket, .JoinLines, .LineBelow, .LineAbove, .CopyPath, .Reveal,
     .Settings, .PickTheme, .FollowSystem, .PickFont, .MarkdownPage, .EditTheme, .CopyThemeGuide, .PasteTheme, .SettingsFile, .MakeDefault, .Quit,
 ]
 
 /// Rows of the settings panel.
 pub const SETTINGS: [Cmd; 13] = [.PickTheme, .FollowSystem, .PickFont, .ZoomIn, .ZoomOut, .ZoomReset, .ToggleMinimap, .MarkdownPage, .MakeDefault, .CopyThemeGuide, .PasteTheme, .EditTheme, .SettingsFile]
+
+/// Short name in the settings, where the value stands beside it.
+pub fn Cmd.setting_name(c: Cmd) -> str {
+    match c {
+        .PickTheme => "Theme"
+        .PickFont => "Font"
+        .ToggleMinimap => "Minimap"
+        .FollowSystem => "Match the computer's light or dark mode"
+        _ => c.info().0
+    }
+}
 
 /// Name and shortcut on Windows.
 pub fn Cmd.info(c: Cmd) -> (str, str) {
@@ -73,14 +84,14 @@ pub fn Cmd.info(c: Cmd) -> (str, str) {
         .ZoomIn => ("Larger text", "Ctrl++")
         .ZoomOut => ("Smaller text", "Ctrl+-")
         .ZoomReset => ("Reset text size", "Ctrl+0")
-        .ToggleTheme => ("Switch light or dark theme", "")
+        .Files => ("Show open files", "")
         .ToggleMinimap => ("Show or hide the minimap", "")
         .CopyPath => ("Copy file path", "")
         .Reveal => ("Show in File Explorer", "")
         .TogglePage => ("Show Markdown as a page or as text", "Ctrl+Shift+V")
         .Quit => ("Quit", "Alt+F4")
         .Reopen => ("Open the last closed tab again", "Ctrl+Shift+T")
-        .FindWord => ("Find the word at the caret", "Ctrl+F3")
+        .FindWord => ("Find the word at the cursor", "Ctrl+F3")
         .GoBracket => ("Go to the matching bracket", "Ctrl+B")
         .JoinLines => ("Join lines", "Ctrl+J")
         .LineBelow => ("New line below", "Ctrl+Enter")
@@ -89,7 +100,7 @@ pub fn Cmd.info(c: Cmd) -> (str, str) {
         .Settings => ("Settings", "Ctrl+,")
         .PickTheme => ("Change theme", "")
         .PickFont => ("Change font", "")
-        .FollowSystem => ("Follow light and dark from the system", "")
+        .FollowSystem => ("Match the light or dark mode of the computer", "")
         .MarkdownPage => ("Open Markdown files as pages", "")
         .EditTheme => ("Edit this theme as a file", "")
         .CopyThemeGuide => ("Copy theme instructions for an AI", "")
@@ -103,7 +114,7 @@ pub fn Cmd.info(c: Cmd) -> (str, str) {
 pub fn Cmd.on_page(c: Cmd) -> bool {
     match c {
         .New | .Open | .Save | .SaveAs | .SaveAll | .CloseTab | .NextTab | .PrevTab | .Palette | .ToggleMask => true
-        .ZoomIn | .ZoomOut | .ZoomReset | .ToggleTheme | .ToggleMinimap | .CopyPath | .Reveal | .Quit | .Reopen => true
+        .ZoomIn | .ZoomOut | .ZoomReset | .Files | .ToggleMinimap | .CopyPath | .Reveal | .Quit | .Reopen => true
         .Find | .FindNext | .FindPrev | .FindWord | .Copy | .Cut | .SelectAll | .FollowSystem | .MarkdownPage => true
         .Settings | .PickTheme | .PickFont | .EditTheme | .CopyThemeGuide | .PasteTheme | .SettingsFile | .MakeDefault | .TogglePage | .GoTab(_) => true
         _ => false

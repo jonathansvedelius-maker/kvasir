@@ -146,7 +146,7 @@ priv fn App.text_cursor(a: App) -> ui.ImeCursor {
 fn run_window(move a: App, move files: Early) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock } {
     let _ = FileSys.watch(0)
     // On a Mac, `tabbed` gives Command+W to the tabs and `unified_toolbar` puts the window buttons level with them.
-    let sh = ui.Window.open(a.w, a.h, "Kvasir", if a.is_dark() { .Dark } else { .Light }, ui.SurfaceMode.Standard { min_w_pt: 420.0, min_h_pt: 300.0, tabbed: mac(), unified_toolbar: mac() })
+    let sh = ui.Window.open(a.w, a.h, "Kvasir", if a.is_dark() { .Dark } else { .Light }, ui.SurfaceMode.Standard { min_w_pt: min_w(lights()), min_h_pt: 300.0, tabbed: mac(), unified_toolbar: mac() })
     for file in move Early.finish(move files) { a.place(move file) }
     if !sh.is_open() { return 2 }
     defer sh.close()

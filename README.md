@@ -11,6 +11,7 @@ This Kvasir is also made of Blood, but nobody has to die. You open a file, and i
 - **Write code.** 34 file formats in colour, with search, formatting and a minimap.
 - **Read Markdown.** Files open as pages, with pictures, tables and code you can copy with one click.
 - **Stop the bleeding in `.env` files.** Kvasir marks the mistakes and can hide the secrets while you share your screen.
+- **Right-click for the usual.** Cut, copy, paste and more, in the text, on a page and on a tab.
 - **Leave no scars.** Every file you save keeps its encoding and line endings.
 
 ![A Markdown file about the mead of poetry, shown as a page in Kvasir](assets/page.png)

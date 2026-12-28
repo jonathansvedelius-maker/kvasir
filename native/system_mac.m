@@ -3,6 +3,7 @@
 // Blood's window code has no hook for this, so the method is added to its application delegate.
 #import <Cocoa/Cocoa.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #include <stdint.h>
 #include <string.h>
@@ -16,9 +17,36 @@ static void open_files(id self, SEL cmd, NSApplication *app, NSArray<NSString *>
     [app replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
 }
 
+// The toolbar lies over the tabs and the top of the text. A right click there opens the menu of the toolbar in macOS,
+// so it goes to Blood's view instead, the way that view sends clicks further down itself. So does a click with Control.
+static NSEvent *right_click(NSEvent *e) {
+    bool right = e.type == NSEventTypeRightMouseDown;
+    if (!right && !(e.modifierFlags & NSEventModifierFlagControl)) return e;
+    NSWindow *w = e.window;
+    if (!w || w.attachedSheet || e.locationInWindow.y < NSMaxY(w.contentLayoutRect)) return e;
+    for (NSUInteger i = NSWindowCloseButton; i <= NSWindowZoomButton; i++) {
+        NSButton *b = [w standardWindowButton:i];
+        if (b && NSPointInRect([b convertPoint:e.locationInWindow fromView:nil], b.bounds)) return e;
+    }
+    SEL push = NSSelectorFromString(@"pushNonPanelMouseDown:button:");
+    for (NSView *v in w.contentView.subviews) {
+        if (![v isKindOfClass:NSClassFromString(@"UiMetalView")] || ![v respondsToSelector:push]) continue;
+        if (!NSPointInRect([v convertPoint:e.locationInWindow fromView:nil], v.bounds)) return e;
+        // The button is the one that comes up later: 0 is left and 1 is right.
+        if (!w.isKeyWindow) [w makeKeyAndOrderFront:nil];
+        ((void (*)(id, SEL, NSEvent *, uint32_t))objc_msgSend)(v, push, e, right ? 1 : 0);
+        return nil;
+    }
+    return e;
+}
+
 // Stage 0 runs before the window opens, because macOS hands over the first files during launch.
 uint64_t kvasir_watch_files(uint64_t stage) {
-    if (stage != 0) return 1;
+    if (stage != 0) {
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown
+                                              handler:^NSEvent *(NSEvent *e) { return right_click(e); }];
+        return 1;
+    }
     g_files = [NSMutableArray array];
     Class c = objc_getClass("UiAppDelegate");
     return c && class_addMethod(c, @selector(application:openFiles:), (IMP)open_files, "v@:@@") ? 1 : 0;

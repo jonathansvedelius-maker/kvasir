@@ -259,9 +259,9 @@ test "a theme of your own keeps its name when the app gets one with the same" {
     }
 }
 
-test "the command for light or dark opens the list of themes" {
+test "the command for themes opens the list of themes" {
     let a = fresh()
-    a.run(.ToggleTheme)
+    a.run(.PickTheme)
     assert a.fx.len() == 1 && a.fx[0] is .Themes
 }
 
@@ -309,4 +309,8 @@ test "the theme follows the system, and a choice is kept for that mode" {
         b.system_dark = true
         assert !b.apply_system() && b.themes[b.theme].name == "Aquilora"
     }
+}
+
+test "the button that throws changes away can be read in every theme" {
+    for t in own_themes() { assert contrast(t.look.warn, t.look.raised) >= 4.5 }
 }
