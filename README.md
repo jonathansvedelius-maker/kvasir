@@ -2,9 +2,18 @@
 
 # Kvasir
 
-A code editor for Windows and Mac, written in [Blood](https://github.com/anomalyco/blood). It opens `.env` files directly, colours 34 file formats and keeps the encoding and line endings of every file you save.
+**A code editor and Markdown reader for Windows and Mac. Written in [Blood](https://github.com/anomalyco/blood).**
 
-![A .env file in Kvasir, with three problems marked](assets/screenshot.png)
+In Norse myth, Kvasir was so wise that he had an answer to every question. Two dwarves killed him, drained his blood into three vessels and mixed it with honey. Whoever drank of it became a poet or a scholar.
+
+This Kvasir is also made of Blood, but nobody has to die. You open a file, and it is ready to read or edit:
+
+- **Write code.** 34 file formats in colour, with search, formatting and a minimap.
+- **Read Markdown.** Files open as pages, with pictures, tables and code you can copy with one click.
+- **Stop the bleeding in `.env` files.** Kvasir marks the mistakes and can hide the secrets while you share your screen.
+- **Leave no scars.** Every file you save keeps its encoding and line endings.
+
+![A Markdown file about the mead of poetry, shown as a page in Kvasir](assets/page.png)
 
 ## Install
 
@@ -14,7 +23,17 @@ Download the latest version from [Releases](https://github.com/jonathansvedelius
 
 **Mac with Apple Silicon, macOS 15 or later.** Open the `.dmg` file and drag Kvasir to Applications. The app is not signed by a registered Apple developer, so macOS stops it the first time. Open **System Settings > Privacy & Security** and choose **Open Anyway**.
 
-This is an early version, and Blood is itself a pre-release. Keep backups of important files.
+The blood is still fresh: this is an early version, and Blood is itself a pre-release. Keep backups of important files.
+
+## Markdown
+
+A Markdown file opens as a page, without the marks. Press Escape to edit the text, and Ctrl+Shift+V (⇧⌘V on a Mac) to go back to the page. To open these files as text instead, turn off **Open Markdown files as pages** in the settings.
+
+- Shows headings, lists, tables, quotes, code and pictures from your own files.
+- Links open in the browser, and links to other files open in a tab.
+- You can search the page, and select and copy from it. Every code block has a button that copies the code.
+- When another program changes the file, the page changes too.
+- The themes Aurora and Aurora Light have moving northern lights behind the page.
 
 ## .env files
 
@@ -22,15 +41,7 @@ This is an early version, and Blood is itself a pre-release. Keep backups of imp
 - Marks duplicate keys, spaces around `=`, and values with spaces that lack quotes. F8 goes to the next problem.
 - Hides the values when you want to, for example when you share your screen.
 
-## Markdown
-
-A Markdown file opens as a page that is easy to read. Press Escape to edit the text, and Ctrl+Shift+V (⇧⌘V on a Mac) to go back to the page. To open these files as text instead, turn off **Open Markdown files as pages** in the settings.
-
-- Shows headings, lists, tables, quotes, code and pictures from your own files.
-- Links open in the browser, and links to other files open in a tab.
-- You can search the page, and select and copy from it. Every code block has a button that copies the code.
-- When another program changes the file, the page changes too.
-- The themes Aurora and Aurora Light have moving northern lights behind the page.
+![A .env file in Kvasir, with three problems marked](assets/screenshot.png)
 
 ## Default app
 
@@ -56,7 +67,7 @@ Undo takes a format back in one step.
 Open the settings with Ctrl+Comma, or ⌘Comma on a Mac. The app remembers what you choose.
 
 - **Font:** choose any installed font with fixed width. To use a font file that is not installed, write its path as `font` in the settings file.
-- **Theme:** choose Kvasir Dark, Kvasir Light, Aurora, Aurora Light, Aquilora, Claude or Codex, or make your own. The list shows each theme as you move through it.
+- **Theme:** choose Kvasir Dark, which is the blood-red one, Kvasir Light, Aurora, Aurora Light, Aquilora, Claude or Codex, or make your own. The list shows each theme as you move through it.
 - **Light and dark:** Kvasir can follow the light or dark mode of the computer, with one theme for each.
 - **Make a theme with an AI:** choose **Copy theme instructions for an AI**, paste the text to an AI and write what you want. Copy the answer and choose **Add theme from clipboard**. Kvasir tells you if a text colour is hard to read.
 - **Edit a theme yourself:** choose **Edit this theme as a file**. The colours change when you save.
