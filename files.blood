@@ -31,7 +31,7 @@ pub fn read_file(path: str) -> Result<Decoded, str> needs { std.sys.Fs } {
         let s = std.sys.Fs.stat(from)?
         if s.kind is .Dir { return .Err("${file_name(path)} is a folder") }
         if s.len > MAX_FILE { return .Err("${file_name(path)} is larger than 64 MB") }
-        let got = decode(std.sys.Fs.read(from)?)
+        let got = decode_vec(std.sys.Fs.read(from)?)
         if got.binary { return .Err("${file_name(path)} is not a text file") }
         .Ok(move got)
     } catch {
@@ -39,29 +39,62 @@ pub fn read_file(path: str) -> Result<Decoded, str> needs { std.sys.Fs } {
     }
 }
 
-/// Opens a file in a tab, or goes to the tab that already has it. A path that does not exist yet
-/// becomes a new file with that name.
-pub fn App.open(mut a: App, path: str) needs { std.sys.Fs } {
+/// A file that has been read but has no tab yet.
+pub struct Loaded {
+    path: str
+    doc: Result<Doc, str>
+    /// False when the path does not exist yet.
+    found: bool
+}
+
+/// Reads a file for a tab. A path that does not exist yet becomes a new file with that name.
+pub fn load(path: str) -> Loaded needs { std.sys.Fs } {
+    let found = (try std.sys.Fs.exists(path)).ok().unwrap_or(false)
+    let got: Result<Decoded, str> = if found { read_file(path) } else { .Ok(Decoded { text: "", encoding: .Utf8, eol: if is_env_name(file_name(path).lower()) { .Lf } else { native_eol() } }) }
+    let doc: Result<Doc, str> = match move got {
+        .Err(why) => .Err(why)
+        .Ok(d) => {
+            let doc = Doc.new("")
+            doc.load(path, d)
+            doc.stamp = stamp(path).unwrap_or(Stamp {})
+            .Ok(move doc)
+        }
+    }
+    Loaded { path: path.clone(), doc: move doc, found }
+}
+
+/// Goes to the tab that already has the file. False when there is none.
+priv fn App.show_path(mut a: App, path: str) -> bool {
     for i in 0..a.docs.len() {
         if !a.docs[i].path.is_empty() && same_path(a.docs[i].path, path) {
             a.show(i)
-            return
+            return true
         }
     }
-    let found = (try std.sys.Fs.exists(path)).ok().unwrap_or(false)
-    let got: Result<Decoded, str> = if found { read_file(path) } else { .Ok(Decoded { text: "", encoding: .Utf8, eol: if is_env_name(file_name(path).lower()) { .Lf } else { native_eol() } }) }
-    match move got {
+    false
+}
+
+/// Opens a file in a tab, or goes to the tab that already has it.
+pub fn App.open(mut a: App, path: str) needs { std.sys.Fs } {
+    if !a.show_path(path) { a.place(load(path)) }
+}
+
+/// Gives a file that has been read its tab.
+pub fn App.place(mut a: App, move file: Loaded) {
+    if a.show_path(file.path) { return }
+    let found = file.found
+    match move file.doc {
         .Err(why) => a.say(why, true)
         .Ok(d) => {
-            if !a.is_blank(a.tab) {
-                a.docs.push(Doc.new(""))
+            let mixed = d.mixed
+            let eol = d.eol
+            if a.is_blank(a.tab) { a.docs[a.tab] = move d } else {
+                a.docs.push(move d)
                 a.tab = a.docs.len() - 1
             }
-            a.docs[a.tab].load(path, d)
-            a.docs[a.tab].stamp = stamp(path).unwrap_or(Stamp {})
             a.show(a.tab)
             if !found { a.say("New file. It is created when you save", false) }
-            if d.mixed { a.say("Mixed line endings. Saving makes them all ${d.eol.label()}", false) }
+            if mixed { a.say("Mixed line endings. Saving makes them all ${eol.label()}", false) }
         }
     }
 }
@@ -100,7 +133,7 @@ pub fn App.write(mut a: App, tab: u64, path: str, force: bool) -> bool needs { s
     a.docs[tab].path = path.clone()
     a.docs[tab].name = file_name(path)
     if renamed { a.docs[tab].lang = detect(path, a.docs[tab].buf.lines[0]) }
-    a.docs[tab].saved = hash(a.docs[tab].buf.text())
+    a.docs[tab].saved = .Some(hash_lines(a.docs[tab].buf.lines))
     a.docs[tab].saved_enc = a.docs[tab].encoding
     a.docs[tab].saved_eol = a.docs[tab].eol
     a.docs[tab].edited = false

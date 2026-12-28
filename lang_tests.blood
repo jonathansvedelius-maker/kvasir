@@ -24,6 +24,10 @@ test "files get their language" {
     assert lang(detect("x.CS", "")).name == "C#"
     assert lang(detect("run", "#!/usr/bin/env python3")).name == "Python"
     assert detect("notes", "hi") == PLAIN
+    assert detect("a.yml yaml", "") == PLAIN && detect("a.jso", "") == PLAIN && detect("a.ml", "") == PLAIN && detect("a.", "") == PLAIN
+    let long = "å".repeat(400)
+    assert detect("notes", "<!DOCTYPE HTML>$long") == 7 && detect("notes", "#!/bin/sh $long") == 22
+    assert detect("notes", "#!$long sh") == PLAIN && detect("notes", "x$long") == PLAIN
     assert lang(LANGS - 1).name == "Makefile"
 }
 
@@ -46,6 +50,12 @@ test "other languages are coloured" {
     assert tones(7, "<style>\n.a {\ncolor: red\n}</style><b>").contains("color:Property")
     assert tones(6, "```js\nlet a\n```\n# T").contains("let:Keyword")
     assert tones(30, "Get-Item $$x -Force").starts_with("Get-Item:Function $$x:Variable -Force:Parameter")
+}
+
+test "marks without an end stay plain in Markdown" {
+    assert tones(6, "**a** [b](c) **d [e") == "**a**:Type  :Plain [b](c):Function  **d [e:Plain "
+    assert tones(6, "[a [b](c [d") == "[a [b](c [d:Plain "
+    assert tones(6, "[a **b** [c](d)") == "[a **b** [c](d):Function "
 }
 
 /// Whatever the text, spans must be in order, inside the line and on character edges.

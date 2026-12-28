@@ -63,9 +63,20 @@ pub fn lang(ix: u64) -> Lang {
     }
 }
 
+/// True when `w` is one of `words`, which are separated by spaces. Runs for every word on screen.
 priv fn has_word(words: str, w: str) -> bool {
-    if w.is_empty() { return false }
-    for x in words.split(" ") { if x == w { return true } }
+    let s: [u8] = words
+    let word: [u8] = w
+    let n = word.len()
+    if n == 0 || std.bytes.find_byte(word, 0, n, ' ') < n { return false }
+    let at: u64 = 0
+    while at + n <= s.len() {
+        at = std.bytes.find_byte(s, at, s.len(), word[0])
+        let to = at + n
+        if to > s.len() { return false }
+        if (at == 0 || s[at - 1] == ' ') && (to == s.len() || s[to] == ' ') && s[at..to] == word { return true }
+        at += 1
+    }
     false
 }
 
@@ -92,13 +103,15 @@ pub fn detect(path: str, first: str) -> u64 {
     for i in 0..LANGS { if has_word(lang(i).files, name) { return i } }
     for i in 0..LANGS { if has_word(lang(i).files, ext) { return i } }
     if name.starts_with("dockerfile") { return 32 }
-    if first.starts_with("#!") {
-        if first.contains("python") { return 15 }
-        if first.contains("node") || first.contains("bun") { return 11 }
-        if first.contains("sh") { return 22 }
+    // The first line can be the whole file.
+    let top = first[..first.floor_char_boundary(std.num.min<u64>(first.len(), 256))]
+    if top.starts_with("#!") {
+        if top.contains("python") { return 15 }
+        if top.contains("node") || top.contains("bun") { return 11 }
+        if top.contains("sh") { return 22 }
     }
-    if first.starts_with("<?xml") { return 8 }
-    if first.lower().starts_with("<!doctype html") { return 7 }
+    if top.starts_with("<?xml") { return 8 }
+    if top.lower().starts_with("<!doctype html") { return 7 }
     PLAIN
 }
 
@@ -616,6 +629,9 @@ priv fn lex_markdown(mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
     put(mut out, i, mark, .Operator)
     i = mark
     let from = i
+    // Set when the rest of the line has no end mark, so that a long line is not searched again and again.
+    let no_bold = false
+    let no_link = false
     while i < s.len() {
         let c = s[i]
         let end = i
@@ -625,11 +641,19 @@ priv fn lex_markdown(mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
             if closed { end = e }
             tone = .StringLit
         } else if line[i..].starts_with("**") {
-            if find_from(line, "**", i + 2) is .Some(e) { end = e + 2 }
+            if !no_bold {
+                if find_from(line, "**", i + 2) is .Some(e) { end = e + 2 } else { no_bold = true }
+            }
             tone = .Type
         } else if c == '[' {
-            if find_from(line, "](", i) is .Some(m) {
-                if find_from(line, ")", m) is .Some(e) { end = e + 1 }
+            if !no_link {
+                no_link = true
+                if find_from(line, "](", i) is .Some(m) {
+                    if find_from(line, ")", m) is .Some(e) {
+                        end = e + 1
+                        no_link = false
+                    }
+                }
             }
         } else if line[i..].starts_with("https://") || line[i..].starts_with("http://") {
             while end < s.len() && s[end] != ' ' && s[end] != ')' && s[end] != '>' { end += 1 }

@@ -262,6 +262,31 @@ with tempfile.TemporaryDirectory() as d:
     finally:
         if p.poll() is None:
             p.kill()
+    # Typing before the app is ready. The window takes the keys as soon as it exists.
+    early = os.path.join(d, "early.txt")
+    with open(early, "w") as f:
+        f.write("x")
+    for _ in range(3):
+        p = subprocess.Popen([exe, early])
+        try:
+            h = window(p.pid)
+            for c in "abc":
+                u.PostMessageW(h, CHAR, ord(c), 1)
+            until(lambda: title(h) == "• early.txt - Kvasir", "what is typed during the start is kept")
+        finally:
+            p.kill()
+    # Several files at once, the last one new. They are read while the window is being made.
+    p = subprocess.Popen([exe, late, big, os.path.join(d, "new.ts")])
+    try:
+        h = window(p.pid)
+        until(lambda: title(h) == "new.ts - Kvasir", "several files on the command line open, the last one in front")
+        u.PostMessageW(h, KEYDOWN, 0x70, 1)
+        time.sleep(0.25)
+        write_text(h, "previous tab")
+        press(h, 0x0D)
+        until(lambda: title(h) == "big.ts - Kvasir", "the files are in the same order as on the command line")
+    finally:
+        p.kill()
     # Themes and settings.
     themes = os.path.join(config, "themes")
     os.makedirs(themes)

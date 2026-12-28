@@ -77,8 +77,9 @@ pub struct Doc {
     stamp: Stamp = Stamp {}
     /// The disk copy changed while there were unsaved edits here.
     stale: bool = false
-    /// Hash of the saved text, plus what it was saved as.
-    saved: u64 = 0
+    /// Hash of the text as it was last written, plus what it was saved as. `None` until the first
+    /// save: then the text to compare with is the one `buf` started with.
+    saved: Option<u64> = .None
     saved_enc: Encoding = .Utf8
     saved_eol: Eol = .Crlf
     edited: bool = false
@@ -98,18 +99,14 @@ pub struct Doc {
 }
 
 priv const STRIDE: u64 = 32
-
-pub fn hash(text: str) -> u64 {
-    let h: u64 = 14695981039346656037
-    for c in std.bytes.of_str(text) { h = (h ^ c.to_u64()).wrapping_mul(1099511628211) }
-    h
-}
+/// A longer `.env` file is checked when the user asks for the next problem, not after every change.
+pub const MAX_CHECKED: u64 = 10_000
 
 /// Line ending for new files.
 pub fn native_eol() -> Eol { if mac() { .Lf } else { .Crlf } }
 
 pub fn Doc.new(name: str) -> Doc {
-    Doc { name: name.clone(), buf: Buffer.from_text(""), saved: hash(""), eol: native_eol(), saved_eol: native_eol() }
+    Doc { name: name.clone(), buf: Buffer.from_text(""), eol: native_eol(), saved_eol: native_eol() }
 }
 
 pub fn Doc.dirty(d: Doc) -> bool { d.edited || d.saved_enc != d.encoding || d.saved_eol != d.eol }
@@ -118,7 +115,7 @@ pub fn Doc.dirty(d: Doc) -> bool { d.edited || d.saved_enc != d.encoding || d.sa
 pub fn Doc.load(mut d: Doc, path: str, got: Decoded) {
     d.path = path.clone()
     d.name = file_name(path)
-    d.saved = hash(got.text)
+    d.saved = .None
     d.buf = Buffer.from_text(got.text)
     d.encoding = got.encoding
     d.eol = got.eol
@@ -139,7 +136,7 @@ pub fn Doc.touched(mut d: Doc, compare: bool) {
     let keep = d.buf.dirty_from / STRIDE + 1
     while d.marks.len() > keep { let _ = (try d.marks.pop()).ok() }
     d.buf.dirty_from = 1_000_000_000
-    d.edited = if compare { hash(d.buf.text()) != d.saved } else { true }
+    d.edited = if compare { hash_lines(d.buf.lines) != (d.saved ?? d.buf.start) } else { true }
 }
 
 /// Colours `n` lines from `from`, reusing the last result when nothing changed.
@@ -172,7 +169,7 @@ pub fn Doc.prepare(mut d: Doc, from: u64, n: u64) {
     d.seen_rev = d.buf.rev
     d.seen_lang = d.lang
     if d.lang == ENV && d.issues_rev != d.buf.rev {
-        d.issues = env_issues(d.buf.lines)
+        d.issues = if count > MAX_CHECKED { [] } else { env_issues(d.buf.lines) }
         d.issues_rev = d.buf.rev
     }
     if d.lang != ENV { d.issues.clear() }
@@ -859,7 +856,7 @@ pub fn App.run(mut a: App, c: Cmd) {
         .ZoomIn => a.zoom(1.0)
         .ZoomOut => a.zoom(-1.0)
         .ZoomReset => a.zoom(FONT_SIZE - a.font)
-        .ToggleTheme => a.use_theme(if a.is_dark() { 1 } else { 0 })
+        .ToggleTheme => a.fx.push(.Themes)
         .ToggleMinimap => {
             a.map = !a.map
             a.unkept = true
@@ -972,6 +969,7 @@ priv fn App.format_doc(mut a: App) {
 
 priv fn App.next_issue(mut a: App) {
     a.prepare()
+    if a.docs[a.tab].lang == ENV && a.docs[a.tab].buf.lines.len() > MAX_CHECKED { a.docs[a.tab].issues = env_issues(a.docs[a.tab].buf.lines) }
     let n = a.docs[a.tab].issues.len()
     if n == 0 {
         a.say("No problems found", false)

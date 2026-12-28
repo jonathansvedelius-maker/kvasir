@@ -11,12 +11,38 @@ extern service FileSys {
     fn make_default(start: u64) -> u64 = "kvasir_make_default"
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+    let files = Early.start(std.os.args())
     let a = App.new()
     a.home = settings_home()
     a.load_settings()
-    for path in std.os.args() { a.open(path) }
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, FileSys } { run_window(move a) }
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, FileSys } { run_window(move a, move files) }
+}
+
+/// The files from the command line. They are read on a thread of their own while the system makes
+/// the window, which has to happen on the main thread.
+priv linear enum Early { Reading(std.sys.Thread<Vec<Loaded>>), Read(Vec<Loaded>) }
+
+priv fn load_all(paths: Vec<str>) -> Vec<Loaded> needs { std.sys.Fs } {
+    let out: Vec<Loaded> = []
+    for path in paths { out.push(load(path)) }
+    out
+}
+
+priv fn Early.start(move paths: Vec<str>) -> Early needs { std.sys.Fs, std.sys.Threads } {
+    if paths.is_empty() { return .Read([]) }
+    match std.sys.Thread.spawn(move paths, { move paths => load_all(paths) }) {
+        .Ok(t) => .Reading(move t)
+        .Err(e) => .Read(load_all(e.arg))
+    }
+}
+
+/// Waits until everything is read.
+priv fn Early.finish(move e: Early) -> Vec<Loaded> {
+    match move e {
+        .Reading(t) => std.sys.Thread.join(move t)
+        .Read(files) => move files
+    }
 }
 
 priv fn frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App, active: bool) -> bool needs { ui.WindowHost } {
@@ -75,10 +101,11 @@ priv fn App.text_cursor(a: App) -> ui.ImeCursor {
     ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, a.lh()), 0, 0)
 }
 
-fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock } {
+fn run_window(move a: App, move files: Early) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock } {
     let _ = FileSys.watch(0)
     // On a Mac, `tabbed` gives Command+W to the tabs and `unified_toolbar` puts the window buttons level with them.
     let sh = ui.Window.open(a.w, a.h, "Kvasir", if a.is_dark() { .Dark } else { .Light }, ui.SurfaceMode.Standard { min_w_pt: 420.0, min_h_pt: 300.0, tabbed: mac(), unified_toolbar: mac() })
+    for file in move Early.finish(move files) { a.place(move file) }
     if !sh.is_open() { return 2 }
     defer sh.close()
     let _ = FileSys.watch(1)
@@ -88,6 +115,8 @@ fn run_window(move a: App) -> u8 needs { FileSys, ui.WindowHost, ui.desktop.Host
     let empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty)
     let active = frame(mut sh, mut w, mut a, false)
+    // Before the first events are read, or what is typed while the app starts is lost.
+    w.input_with(mut a, .Focus { id: focus_id(a) }, draw, on)
     let last = std.sys.Clock.now()
     let looked = last
     let dark = a.is_dark()

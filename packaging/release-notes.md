@@ -2,10 +2,10 @@ A code editor for Windows and Mac that opens `.env` files directly.
 
 New in this version:
 
-- Scrolling with a trackpad works in all directions, and stops where the text ends.
-- A thin scroll bar shows while you scroll. Drag it to move through the file.
-- Kvasir can be the default app for code and text files, such as `.env`, `.ts`, `.js` and `.css`. On Windows the installer links them. On a Mac, open the settings and choose **Make Kvasir the default app for code files**.
-- Four new themes: Aurora, Aquilora, Claude and Codex.
+- Large files open faster on Windows, where it was measured. A `.ts` file of 30 MB took 0.35 seconds instead of 0.51.
+- What you type while Kvasir starts is no longer lost.
+- **Switch light or dark theme** shows all themes.
+- Kvasir checks an `.env` file with more than 10,000 lines when you press F8, and not all the time.
 
 **Windows 10 and 11:** download the `setup.exe` file and run it. It needs no administrator rights. The app is not signed, so Windows may warn you. Choose **More info**, then **Run anyway**.
 

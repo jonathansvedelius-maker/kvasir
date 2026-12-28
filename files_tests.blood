@@ -56,3 +56,33 @@ test "an unsaved change elsewhere reloads a clean tab" {
         assert a.docs[0].buf.text() == "other"
     }
 }
+
+test "undo goes by what was last saved" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.txt", std.bytes.of_str("one"))?
+        let a = App.new()
+        a.open("/a.txt")
+        a.update(.Text { text: "x" })
+        assert a.write(0, "/a.txt", false) && !a.docs[0].dirty()
+        a.run(.Undo)
+        assert a.docs[0].buf.text() == "one" && a.docs[0].dirty()
+        a.run(.Redo)
+        assert !a.docs[0].dirty()
+        a.reload(0)
+        a.update(.Text { text: "y" })
+        a.run(.Undo)
+        assert !a.docs[0].dirty()
+    }
+}
+
+test "files that were read early get their tabs in order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.txt", std.bytes.of_str("one\r\ntwo\n"))?
+        std.sys.Fs.write("/b.bin", std.bytes.of_str("a\0"))?
+        let a = App.new()
+        for path in ["/a.txt", "/new.env", "/a.txt", "/b.bin"] { a.place(load(path)) }
+        assert a.docs.len() == 2 && a.tab == 0 && a.note_bad
+        assert a.docs[0].path == "/a.txt" && a.docs[0].mixed && a.docs[0].stamp != no_stamp()
+        assert a.docs[1].path == "/new.env" && a.docs[1].lang == ENV && a.docs[1].eol == .Lf
+    }
+}
