@@ -220,11 +220,39 @@ priv fn definition(text: str) -> Option<(str, str)> {
 
 priv fn definitions(lines: Vec<str>) -> Map<str, str> {
     let out = Map.new<str, str>()
-    let code = false
+    // The sign and length of the fence that code started with, and the quote that it stands in.
+    let sign: u8 = 0
+    let long: u64 = 0
+    let inside: u64 = 0
+    let listed = false
     for line in lines {
-        let text = line.trim()
-        if is_fence(text) { code = !code }
-        if code || !text.starts_with("[") { continue }
+        if long > 0 {
+            let (depth, from) = quotes(line, inside)
+            if depth == inside {
+                let row = line[from..].trim()
+                let s: [u8] = row
+                if s.len() >= long && s[0] == sign && run_len(s, 0) == s.len() { long = 0 }
+                continue
+            }
+            // The code ends with its quote, and this line comes after it.
+            long = 0
+        }
+        let (quote, at) = quotes(line, 8)
+        let body = line[at..]
+        let text = body.trim()
+        if text.is_empty() { continue }
+        let ind = visual_col(body, skip_space(body, 0))
+        // A deep indent makes a line code, but not inside a list.
+        if ind >= 4 && !listed { continue }
+        if ind == 0 || item_mark(text) > 0 { listed = item_mark(text) > 0 }
+        if is_fence(text) {
+            let s: [u8] = text
+            sign = s[0]
+            long = run_len(s, 0)
+            inside = quote
+            continue
+        }
+        if !text.starts_with("[") { continue }
         if definition(text) is .Some((name, to)) { if !out.contains(name) { out.insert(move name, move to) } }
     }
     out
@@ -287,6 +315,23 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
         if last > 0 && out[last - 1].quote != quote && !(open && quote == 0) {
             open = false
             lists.clear()
+        }
+        // Code with a deep indent. Whatever it looks like, it is shown as it stands.
+        if ind >= 4 && !open && lists.is_empty() {
+            let code: Vec<str> = []
+            let start = i
+            while i < n {
+                let (q, from) = quotes(lines[i], quote)
+                if q != quote { break }
+                let line = lines[i][from..].clone()
+                let k = skip_space(line, 0)
+                if k < line.len() && visual_col(line, k) < 4 { break }
+                code.push(outdent(line))
+                i += 1
+            }
+            while !code.is_empty() && code[code.len() - 1].trim().is_empty() { let _ = (try code.pop()).ok() }
+            out.push(Block { part: .Code, line: start, quote, code: move code })
+            continue
         }
         // Code between fences.
         if is_fence(rest) {
@@ -394,22 +439,6 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
             open = true
             hard = body.ends_with("  ") || rest.ends_with("\\")
             i += 1
-            continue
-        }
-        if ind >= 4 && !open && lists.is_empty() {
-            let code: Vec<str> = []
-            let start = i
-            while i < n {
-                let (q, from) = quotes(lines[i], quote)
-                if q != quote { break }
-                let line = lines[i][from..].clone()
-                let k = skip_space(line, 0)
-                if k < line.len() && visual_col(line, k) < 4 { break }
-                code.push(outdent(line))
-                i += 1
-            }
-            while !code.is_empty() && code[code.len() - 1].trim().is_empty() { let _ = (try code.pop()).ok() }
-            out.push(Block { part: .Code, line: start, quote, code: move code })
             continue
         }
         if open && last > 0 {
