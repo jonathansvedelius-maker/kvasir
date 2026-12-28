@@ -86,6 +86,16 @@ def until(test, what, limit=8):
             print("ok  ", what)
             return
         time.sleep(0.02)
+    # Tells a program that has stopped from one that has lost what was typed.
+    tops = []
+    each = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)(lambda h, _: tops.append(h) or True)
+    u.EnumWindows(each, 0)
+    for h in tops:
+        if title(h).endswith("Kvasir"):
+            alive = u.SendMessageTimeoutW(w.HWND(h), 0, None, None, 2, 2000, ctypes.byref(ctypes.c_size_t()))
+            print("     %s answers: %s" % (ascii(title(h)), bool(alive)))
+            if out:
+                shot(h, os.path.join(out, "failed.png"))
     raise SystemExit("FAIL: " + what)
 
 

@@ -205,15 +205,19 @@ pub fn near_path(from: str, link: str) -> Option<str> {
     let name = link[..std.bytes.find_byte(bytes, 0, bytes.len(), '#')].clone().replace("%20", " ")
     if name.is_empty() || name.starts_with("/") || name.contains("\\") || name.contains(":") || name.contains("%") { return .None }
     let line = if from.contains("\\") { "\\" } else { "/" }
+    // A file from the command line can have a path that starts in the working folder, which is "" here.
+    let loose = !from.is_empty() && !from.starts_with("/") && !from.starts_with("\\") && !from.contains(":")
     let at = folder(from)
+    if loose && (at is .None || at == .Some(".")) { at = .Some("") }
     for part in name.split("/") {
         if part.is_empty() || part == "." { continue }
-        at = match at {
-            .Some(dir) => if part == ".." { folder(dir) } else { .Some("$dir$line$part") }
-            .None => return .None
-        }
+        let .Some(dir) = at else { return .None }
+        let above = loose && (dir.is_empty() || dir == ".." || dir.ends_with("/..") || dir.ends_with("\\.."))
+        at = if part != ".." || above {
+            .Some(if dir.is_empty() { part.clone() } else { "$dir$line$part" })
+        } else if loose { .Some(folder(dir).unwrap_or("")) } else { folder(dir) }
     }
-    at
+    if at == .Some("") { .None } else { at }
 }
 
 /// Does the queued work that touches files or shows a system dialog.

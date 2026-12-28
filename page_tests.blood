@@ -175,3 +175,19 @@ test "the find bar closes when a tab with a page comes up" {
     a.show(0)
     assert a.panel is .None
 }
+
+test "links work in a file opened by its name alone" {
+    assert near_path("a.md", "b.md") == .Some("b.md") && near_path("./a.md", "c/b.md") == .Some("c/b.md")
+    assert near_path("docs/a.md", "../b.md") == .Some("b.md") && near_path("a.md", "../b.md") == .Some("../b.md")
+    assert near_path("../a.md", "../b.md") == .Some("../../b.md") && near_path("docs\\a.md", "b.md") == .Some("docs\\b.md")
+    assert near_path("a.md", "/etc/x") is .None && near_path("C:/a.md", "../../b.md") is .None && near_path("a.md", "./") is .None
+}
+
+test "code in a quote ends with the quote" {
+    let b = blocks_of("> ```\n> code\n\n# After\n")
+    assert b.len() == 2 && b[0].code.len() == 1 && b[0].code[0] == "code" && b[1].part == .Head(1) && b[1].quote == 0
+    let c = blocks_of(">     code\n\n# After\n")
+    assert c.len() == 2 && c[0].part is .Code && c[1].part == .Head(1)
+    let d = blocks_of(">     code\n    more\n")
+    assert d.len() == 2 && d[0].quote == 1 && d[1].quote == 0
+}
