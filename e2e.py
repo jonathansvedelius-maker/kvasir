@@ -2,7 +2,8 @@
 
     python e2e.py path/to/kvasir.exe [folder for screenshots]
 
-Messages are posted to the test window alone. The keyboard and other windows are not used.
+Messages are posted to the test window alone. The windows open on a desktop of their own, which is
+never shown, so they do not disturb the person at the computer, whose keys do not reach them either.
 """
 import ctypes, json, os, struct, subprocess, sys, tempfile, time, zlib
 from ctypes import wintypes as w
@@ -18,6 +19,38 @@ for fn, args, res in [
     (k.OpenProcess, [w.DWORD, w.BOOL, w.DWORD], w.HANDLE), (k.GetProcessTimes, [w.HANDLE] + [ctypes.c_void_p] * 4, w.BOOL),
 ]:
     fn.argtypes, fn.restype = args, res
+
+
+def hidden():
+    """Runs this test again on a desktop that is never shown, and returns its exit code."""
+    names = "cb reserved desktop title x y w h xc yc fill flags show cb2 reserved2 stdin stdout stderr".split()
+    kinds = [w.DWORD] + [w.LPWSTR] * 3 + [w.DWORD] * 8 + [w.WORD] * 2 + [ctypes.c_void_p] + [w.HANDLE] * 3
+    Start = type("Start", (ctypes.Structure,), {"_fields_": list(zip(names, kinds))})
+    u.CreateDesktopW.argtypes = [w.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p, w.DWORD, w.DWORD, ctypes.c_void_p]
+    u.CreateDesktopW.restype = k.GetStdHandle.restype = w.HANDLE
+    k.SetHandleInformation.argtypes = k.WaitForSingleObject.argtypes = None
+    name = "kvasir-test-%d" % os.getpid()
+    if not u.CreateDesktopW(name, None, None, 0, 0x10000000, None):
+        raise SystemExit("FAIL: no hidden desktop")
+    std = [w.HANDLE(k.GetStdHandle(n)) for n in (-10, -11, -12)]
+    for h in std:
+        k.SetHandleInformation(h, 1, 1)
+    start = Start(cb=ctypes.sizeof(Start), desktop=name, flags=0x100, stdin=std[0], stdout=std[1], stderr=std[2])
+    made = (w.HANDLE * 3)()
+    line = ctypes.create_unicode_buffer(subprocess.list2cmdline([sys.executable] + sys.argv))
+    env = dict(os.environ, KVASIR_HIDDEN="1")
+    block = ctypes.create_unicode_buffer("".join("%s=%s\0" % x for x in sorted(env.items())) + "\0")
+    if not k.CreateProcessW(None, line, None, None, True, 0x400, block, None, ctypes.byref(start), made):
+        raise SystemExit("FAIL: the test did not start on the hidden desktop")
+    code = w.DWORD()
+    k.WaitForSingleObject(w.HANDLE(made[0]), -1)
+    k.GetExitCodeProcess(w.HANDLE(made[0]), ctypes.byref(code))
+    return code.value
+
+
+if "KVASIR_HIDDEN" not in os.environ:
+    sys.stdout.flush()
+    sys.exit(hidden())
 
 
 def window(pid, limit=15):

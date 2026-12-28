@@ -204,7 +204,16 @@ pub fn near_path(from: str, link: str) -> Option<str> {
     let bytes: [u8] = link
     let name = link[..std.bytes.find_byte(bytes, 0, bytes.len(), '#')].clone().replace("%20", " ")
     if name.is_empty() || name.starts_with("/") || name.contains("\\") || name.contains(":") || name.contains("%") { return .None }
-    if folder(from) is .Some(dir) { .Some("$dir/$name") } else { .None }
+    let line = if from.contains("\\") { "\\" } else { "/" }
+    let at = folder(from)
+    for part in name.split("/") {
+        if part.is_empty() || part == "." { continue }
+        at = match at {
+            .Some(dir) => if part == ".." { folder(dir) } else { .Some("$dir$line$part") }
+            .None => return .None
+        }
+    }
+    at
 }
 
 /// Does the queued work that touches files or shows a system dialog.

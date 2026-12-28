@@ -121,7 +121,57 @@ test "a link finds its heading, also with Swedish letters" {
 
 test "links to files stay near the file and never go to another computer" {
     assert near_path("C:/w/docs/a.md", "b%20c.md#top") == .Some("C:/w/docs/b c.md")
-    assert near_path("C:/w/docs/a.md", "../b.md") == .Some("C:/w/docs/../b.md")
+    assert near_path("C:/w/docs/a.md", "../b.md") == .Some("C:/w/b.md") && near_path("C:/w/docs/a.md", "./c/b.md") == .Some("C:/w/docs/c/b.md")
+    assert near_path("C:\\w\\docs\\a.md", "./b.md") == .Some("C:\\w\\docs\\b.md")
     for bad in ["//server/x.md", "/etc/x", "\\\\server\\x", "C:/x.md", "file:///x", "javascript:x", "#top", "%5C%5Cserver"] { assert near_path("C:/w/docs/a.md", bad) is .None }
     assert near_path("", "b.md") is .None
+}
+
+test "the page stays at the same place when the window or the text gets another size" {
+    let text = ""
+    for i in 0..200u64 { text.push("## Part $i\n\nSome text.\n\n") }
+    let a = reader(text)
+    a.run(.TogglePage)
+    lay(mut a)
+    a.follow("#part-100")
+    a.docs[0].y = a.docs[0].goal
+    for i in 0..60u64 {
+        a.w = 900.0 - (i % 7).to_f32() * 20.0
+        lay(mut a)
+    }
+    for _i in 0..5u64 { a.run(.ZoomIn); lay(mut a) }
+    for _i in 0..9u64 { a.run(.ZoomOut); lay(mut a) }
+    a.run(.TogglePage)
+    let line = (a.docs[0].y / a.lh()).to_u64()
+    assert line >= 398 && line <= 402
+}
+
+test "a mark without its other half does not stop the ones after it" {
+    let b = bits_of("The range [0, 1) is in [the docs](https://x.se), ``a and `b`", 0)
+    assert b[1].text == "the docs" && b[1].link == "https://x.se"
+    assert b[b.len() - 1].code && b[b.len() - 1].text == "b"
+}
+
+test "addresses keep out the marks around them" {
+    let b = bits_of("Go to **https://x.se** for more, or <a.b@x.se> now", 0)
+    assert b[1].link == "https://x.se" && b[1].bold && !b[2].bold
+    assert b[3].text == "a.b@x.se" && b[3].link == "mailto:a.b@x.se"
+}
+
+test "code on one line, in a list and with tabs" {
+    let b = blocks_of("```npm install```\n\n# After\n")
+    assert b.len() == 2 && b[0].bits[0].code && b[1].part == .Head(1)
+    let c = blocks_of("1. ```bash\n   npm install\n   ```\n2. Next\n")
+    assert c.len() == 3 && c[0].part is .Item && c[1].part is .Code && c[1].code[0] == "npm install" && plain(c[2].bits) == "Next"
+    let d = blocks_of("Text\n\n\tif ok:\n\t\treturn 1\n")
+    assert d[1].code[0] == "if ok:" && d[1].code[1] == "\treturn 1"
+}
+
+test "the find bar closes when a tab with a page comes up" {
+    let a = reader("one one\n")
+    a.run(.TogglePage)
+    a.add_blank()
+    a.run(.Replace)
+    a.show(0)
+    assert a.panel is .None
 }

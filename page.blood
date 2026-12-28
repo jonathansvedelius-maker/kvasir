@@ -123,6 +123,23 @@ priv fn table_cells(text: str) -> Vec<Vec<Bit>> {
     out
 }
 
+/// True for the line that starts a block of code. With marks after it, it is code inside a line.
+priv fn is_fence(text: str) -> bool {
+    if text.starts_with("~~~") { return true }
+    if !text.starts_with("```") { return false }
+    let s: [u8] = text
+    !text[run_len(s, 0)..].contains("`")
+}
+
+/// Takes away one tab or up to four spaces.
+priv fn outdent(line: str) -> str {
+    let s: [u8] = line
+    let i: u64 = 0
+    while i < s.len() && i < 4 && s[i] == ' ' { i += 1 }
+    if i < 4 && i < s.len() && s[i] == '\t' { i += 1 }
+    line[i..].clone()
+}
+
 /// Length of the mark of a list item at the start of `text`, or 0.
 priv fn item_mark(text: str) -> u64 {
     let s: [u8] = text
@@ -145,6 +162,8 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
     let hard = false
     // Where the text starts in every list that we are inside.
     let lists: Vec<u64> = []
+    // What is left of a line after the mark of its list item, when that starts code.
+    let left = ""
     // Settings between two lines of dashes at the top.
     if n > 2 && lines[0].trim_end() == "---" {
         for j in 1..std.num.min<u64>(n, 200) {
@@ -159,7 +178,8 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
     }
     while i < n {
         let (quote, at) = quotes(lines[i], 8)
-        let body = lines[i][at..].clone()
+        let body = if left.is_empty() { lines[i][at..].clone() } else { left.clone() }
+        left = ""
         let bytes: [u8] = body
         let p = skip_space(bytes, 0)
         let ind = visual_col(body, p)
@@ -175,7 +195,7 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
             lists.clear()
         }
         // Code between fences.
-        if rest.starts_with("```") || rest.starts_with("~~~") {
+        if is_fence(rest) {
             let fence: [u8] = rest
             let long = run_len(fence, 0)
             let hint = rest[long..].trim().clone()
@@ -255,8 +275,13 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
             let words = rest[m..].trim().clone()
             let tick: Tick = if words.starts_with("[ ] ") { .Open } else if words.starts_with("[x] ") || words.starts_with("[X] ") { .Done } else { .None }
             if !(tick is .None) { words = words[4..].clone() }
+            if is_fence(words) {
+                left = "${" ".repeat(ind + m + 1)}$words"
+                words = ""
+            }
             out.push(Block { part: .Item, line: i, raw: move words, depth: lists.len(), quote, mark: if m > 1 { rest[..m].clone() } else { "" }, tick })
             lists.push(ind + m + 1)
+            if !left.is_empty() { continue }
             open = true
             hard = body.ends_with("  ") || rest.ends_with("\\")
             i += 1
@@ -270,7 +295,7 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
                 let line = lines[i][from..].clone()
                 let k = skip_space(line, 0)
                 if k < line.len() && visual_col(line, k) < 4 { break }
-                code.push(if line.starts_with("    ") { line[4..].clone() } else { line.trim().clone() })
+                code.push(outdent(line))
                 i += 1
             }
             while !code.is_empty() && code[code.len() - 1].trim().is_empty() { let _ = (try code.pop()).ok() }
@@ -368,8 +393,8 @@ pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
     let w = Writer { now: Bit { text: "" } }
     let i: u64 = 0
     // From here on a mark of that kind has no other half: `, [, and * _ ~ by length.
-    let no_code = false
-    let no_link = false
+    let no_code: u64 = 0
+    let bad_links: u64 = 0
     let no_star = [false, false]
     let no_line = [false, false]
     while i < s.len() {
@@ -380,7 +405,7 @@ pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
             continue
         }
         if c == '\\' && i + 1 < s.len() && s[i + 1] == '\n' { i += 1; continue }
-        if c == '`' && !no_code {
+        if c == '`' && (no_code >> std.num.min<u64>(run_len(s, i), 63)) & 1 == 0 {
             let n = run_len(s, i)
             let e = i + n
             let found = false
@@ -398,10 +423,13 @@ pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
                 i = e + n
                 continue
             }
-            no_code = true
+            no_code = no_code | (1u64 << std.num.min<u64>(n, 63))
+            w.now.text.push(line[i..i + n])
+            i += n
+            continue
         }
         let picture = c == '!' && i + 1 < s.len() && s[i + 1] == '['
-        if (c == '[' || picture) && !no_link && level < 4 {
+        if (c == '[' || picture) && bad_links < 50 && level < 4 {
             let from = if picture { i + 2 } else { i + 1 }
             if bracket_end(s, from) is .Some(e) {
                 if e + 1 < s.len() && s[e + 1] == '(' {
@@ -424,7 +452,7 @@ pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
                         continue
                     }
                 }
-            } else { no_link = true }
+            } else { bad_links += 1 }
         }
         if c == '*' || c == '_' || c == '~' {
             let n = run_len(s, i)
@@ -474,6 +502,12 @@ pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
                     i = e + 1
                     continue
                 }
+                if tag.contains("@") && !tag.contains(" ") && !tag.contains("=") {
+                    w.flush()
+                    w.out.push(Bit { text: tag.clone(), link: "mailto:$tag" })
+                    i = e + 1
+                    continue
+                }
                 let first = s[i + 1]
                 if first == '/' || first == '!' || (is_letter(first) && first < 128) {
                     if tag.lower().starts_with("br") { w.now.text.push("\n") }
@@ -485,9 +519,10 @@ pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
         if c == 'h' && (i == 0 || !is_letter(s[i - 1])) && (line[i..].starts_with("https://") || line[i..].starts_with("http://")) {
             let e = i
             while e < s.len() && s[e] > ' ' && s[e] != '<' && s[e] != '>' && s[e] != '"' && s[e] != ')' { e += 1 }
-            while e > i && (s[e - 1] == '.' || s[e - 1] == ',' || s[e - 1] == ':') { e -= 1 }
+            let styled = w.now.bold || w.now.slant || w.now.gone
+            while e > i && (s[e - 1] == '.' || s[e - 1] == ',' || s[e - 1] == ':' || (styled && (s[e - 1] == '*' || s[e - 1] == '_' || s[e - 1] == '~'))) { e -= 1 }
             w.flush()
-            w.out.push(Bit { text: line[i..e].clone(), link: line[i..e].clone() })
+            w.out.push(Bit { text: line[i..e].clone(), link: line[i..e].clone(), bold: w.now.bold, slant: w.now.slant, gone: w.now.gone })
             i = e
             continue
         }
@@ -732,7 +767,7 @@ priv fn Page.table(mut p: Page, r: Ruler, rows: Vec<Vec<Vec<Bit>>>, x: f32, y0: 
         let left = x
         let low = y
         for c in 0..n {
-            if c < rows[i].len() { low = std.num.max<f32>(low, p.flow(r, rows[i][c], left + 12.0, y + 6.0, wide[c] - 22.0, size, i == 0, false)) }
+            if c < rows[i].len() { low = std.num.max<f32>(low, p.flow(r, rows[i][c], left + 12.0, y + 6.0, std.num.max<f32>(wide[c] - 22.0, 20.0), size, i == 0, false)) }
             left += wide[c]
         }
         y = std.num.max<f32>(low, y + std.f32.round(size * 1.6) + 6.0) + 6.0
@@ -769,9 +804,11 @@ pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: 
     let i: u64 = 0
     let before: Part = .Text
     let quoted_before: u64 = 0
+    // An item with nothing but code: the code stands next to its mark.
+    let joined = false
     for b in blocks {
         let top = y
-        if i > 0 {
+        if i > 0 && !joined {
             y += match b.part {
                 .Head(n) => if n <= 2 { size * 1.7 } else { size * 1.3 }
                 .Item => if before is .Item { size * 0.3 } else { size * 0.7 }
@@ -806,6 +843,7 @@ pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: 
                     }
                 }
                 y = p.flow(r, b.bits, x + 25.0, y, room - 25.0, size, false, soft || b.tick is .Done)
+                if plain(b.bits).is_empty() { y = from }
             }
             .Code => y = p.code(ratio, b, x, y, room, font)
             .Rule => {
@@ -819,6 +857,7 @@ pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: 
             let start = if i > 0 && quoted_before > q { top } else { from }
             p.forms.push(Form { x: x0 + q.to_f32() * 18.0, y: start, w: 3.0, h: y - start, shape: .Bar })
         }
+        joined = b.part is .Item && plain(b.bits).is_empty()
         before = b.part
         quoted_before = b.quote
         i += 1
