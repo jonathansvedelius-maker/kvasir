@@ -52,9 +52,76 @@ test "an unsaved change elsewhere reloads a clean tab" {
         let a = App.new()
         a.open("/a.txt")
         std.sys.Fs.write("/a.txt", std.bytes.of_str("other"))?
+        // The first check only sees that something is new, because the other program can still be writing.
         a.check_disk()
-        assert a.docs[0].buf.text() == "other"
+        assert a.docs[0].buf.text() == "one"
+        std.sys.Fs.write("/a.txt", std.bytes.of_str("other text"))?
+        a.check_disk()
+        assert a.docs[0].buf.text() == "one"
+        a.check_disk()
+        assert a.docs[0].buf.text() == "other text"
     }
+}
+
+test "Markdown opens as a page, and as text when that is turned off, empty or large" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.md", std.bytes.of_str("# One\n"))?
+        std.sys.Fs.write("/empty.md", std.bytes.of_str(""))?
+        std.sys.Fs.write("/large.md", std.bytes.of_str("word word word\n".repeat(400_000)))?
+        let a = App.new()
+        a.open("/a.md")
+        assert a.docs[0].reads()
+        a.open("/empty.md")
+        assert !a.docs[1].reads()
+        a.open("/new.md")
+        assert !a.docs[2].reads()
+        a.open("/large.md")
+        assert !a.docs[3].reads() && a.note.contains("large")
+        a.run(.MarkdownPage)
+        std.sys.Fs.write("/b.md", std.bytes.of_str("# Two\n"))?
+        a.open("/b.md")
+        assert !a.docs[4].reads() && a.unkept
+    }
+}
+
+test "a page that is read again stays a page" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.md", std.bytes.of_str("# One\n"))?
+        let a = App.new()
+        a.open("/a.md")
+        std.sys.Fs.write("/a.md", std.bytes.of_str("# One\n\nMore\n"))?
+        a.check_disk()
+        a.check_disk()
+        assert a.docs[0].reads() && a.docs[0].buf.lines.len() == 4 && a.page_old()
+    }
+}
+
+test "a picture is read, and broken, missing and large ones are not" {
+    provide { std.sys.MemFs } {
+        let pixels: Vec<u8> = []
+        for _i in 0..6u64 { pixels.push(200); pixels.push(10); pixels.push(20); pixels.push(255) }
+        let png = image.png.encode(image.Image { w: 3, h: 2, pixels })?
+        std.sys.Fs.write("/a.png", png)?
+        std.sys.Fs.write("/b.svg", std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"20\"><rect width=\"30\" height=\"20\" fill=\"#f00\"/></svg>"))?
+        std.sys.Fs.write("/c.png", std.bytes.of_str("not a picture"))?
+        assert read_pic("/a.png") is .Some(r) && r.w == 3 && r.h == 2 && r.show_w == 3.0 && r.pixels[0] == 200
+        assert read_pic("/b.svg") is .Some(q) && q.show_w == 30.0 && q.show_h == 20.0 && q.w == 60 && q.pixels[0] == 255
+        assert read_pic("/c.png") is .None && read_pic("/none.png") is .None && read_pic("/") is .None
+    }
+}
+
+test "photos are turned the right way up" {
+    // Two pixels next to each other, 1 and 2, become one above the other.
+    let row: Vec<u8> = [1, 1, 1, 1, 2, 2, 2, 2]
+    let (w, h, px) = upright(2, 1, row, 6)
+    assert w == 1 && h == 2 && px[0] == 1 && px[4] == 2
+    let (_, _, back) = upright(2, 1, row, 8)
+    assert back[0] == 2 && back[4] == 1
+    let (_, _, half) = upright(2, 1, row, 3)
+    assert half[0] == 2 && half[4] == 1
+    let head: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
+    assert turned(head) == 6
+    for n in 0..head.len() { let _ = turned(head[0..n]) }
 }
 
 test "undo goes by what was last saved" {

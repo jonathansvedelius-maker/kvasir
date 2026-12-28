@@ -8,8 +8,8 @@ priv const BOLD: u8 = 2
 /// How far a mark is searched for its other half, so that a long line stays quick.
 priv const REACH: u64 = 4000
 
-/// Text with one look.
-pub struct Bit { text: str, bold: bool = false, slant: bool = false, code: bool = false, gone: bool = false, link: str = "" }
+/// Text with one look. `pic` is the address of a picture, and the text then stands in for it.
+pub struct Bit { text: str, bold: bool = false, slant: bool = false, code: bool = false, gone: bool = false, link: str = "", pic: str = "" }
 
 @derive(Copy, Eq, Show)
 pub enum Part { Text, Head(u64), Item, Code, Rule, Table }
@@ -33,18 +33,37 @@ pub struct Block {
     hint: str = ""
     code: Vec<str> = []
     rows: Vec<Vec<Vec<Bit>>> = []
+    /// Where the text of each column stands.
+    sides: Vec<Side> = []
 }
 
-@derive(Copy, Eq)
-pub enum Ink { Text, Soft, Link, Tone(syntax.Tone) }
-
-pub struct Piece { x: f32, y: f32, w: f32, h: f32, text: str, face: u8, size: f32, ink: Ink, link: str }
+@derive(Copy, Eq, Show)
+pub enum Side { Left, Middle, Right }
 
 @derive(Copy, Eq)
-pub enum Shape { Back, Chip, Bar, Rule, Under, Strike, Dot, Open, Done }
+pub enum Ink { Text, Soft, Link, Bold, Slant, Code, Head(u64), Top, Tone(syntax.Tone) }
+
+/// A word in its place. `row` and `from` tell where it is in `Page.rows`.
+pub struct Piece { x: f32, y: f32, w: f32, h: f32, text: str, face: u8, size: f32, ink: Ink, link: str, row: u64 = NO_ROW, from: u64 = 0 }
+
+/// For text that cannot be searched or selected, such as the number of a list item.
+pub const NO_ROW: u64 = 1_000_000_000
+
+@derive(Copy, Eq)
+pub enum Shape { Back, Chip, Bar, Rule, Wall, Under, Strike, Dot, Open, Done, Top, Stripe, Last, Frame }
 
 @derive(Copy)
 pub struct Form { x: f32, y: f32, w: f32, h: f32, shape: Shape }
+
+/// A picture in its place.
+pub struct Spot { x: f32, y: f32, w: f32, h: f32, src: str, link: str, name: str }
+
+/// A block of code, for its copy button.
+pub struct CodeBox { x: f32, y: f32, w: f32, h: f32, text: str }
+
+/// What stands between a row of text and the one before it when they are copied.
+@derive(Copy, Eq)
+priv enum Gap { Line, Blank, Tab }
 
 /// A page with a place for everything on it.
 pub struct Page {
@@ -59,6 +78,18 @@ pub struct Page {
     /// Where the lines of the file and the headings are.
     lines: Vec<(u64, f32)> = []
     heads: Vec<(str, f32)> = []
+    /// The text as one row for each paragraph, cell or line of code, without the marks.
+    rows: Vec<str> = []
+    gaps: Vec<Gap> = []
+    /// The first piece of every row.
+    starts: Vec<u64> = []
+    /// Row, left edge and width of the large headings.
+    titles: Vec<(u64, f32, f32)> = []
+    spots: Vec<Spot> = []
+    codes: Vec<CodeBox> = []
+    /// The addresses of all pictures.
+    srcs: Vec<str> = []
+    ruler: Ruler = Ruler {}
 }
 
 // ---- Reading
@@ -103,7 +134,18 @@ priv fn is_table_line(text: str) -> bool {
     bar && dash
 }
 
-priv fn table_cells(text: str) -> Vec<Vec<Bit>> {
+/// Where the columns stand, from the colons in the line under the head.
+priv fn table_sides(text: str) -> Vec<Side> {
+    let out: Vec<Side> = []
+    for part in text.trim().split("|") {
+        let cell = part.trim()
+        if cell.is_empty() { continue }
+        out.push(if !cell.ends_with(":") { .Left } else if cell.starts_with(":") { .Middle } else { .Right })
+    }
+    out
+}
+
+priv fn table_cells(text: str, links: Map<str, str>) -> Vec<Vec<Bit>> {
     let line = text.trim()
     let s: [u8] = line
     let out: Vec<Vec<Bit>> = []
@@ -114,12 +156,12 @@ priv fn table_cells(text: str) -> Vec<Vec<Bit>> {
         if s[i] == '\\' { i += 2; continue }
         if s[i] == '`' { code = !code }
         if s[i] == '|' && !code {
-            out.push(bits_of(line[from..i].trim().replace("\\|", "|"), 0))
+            out.push(bits_with(line[from..i].trim().replace("\\|", "|"), 0, links))
             from = i + 1
         }
         i += 1
     }
-    if from < s.len() { out.push(bits_of(line[from..].trim().replace("\\|", "|"), 0)) }
+    if from < s.len() { out.push(bits_with(line[from..].trim().replace("\\|", "|"), 0, links)) }
     out
 }
 
@@ -153,8 +195,58 @@ priv fn item_mark(text: str) -> u64 {
     if e == s.len() || s[e] == ' ' || s[e] == '\t' { e } else { 0 }
 }
 
+/// The name of a link the way it is compared: small letters and single spaces.
+priv fn label(text: str) -> str {
+    let out = ""
+    for part in text.lower().split(" ") {
+        let word = part.trim()
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+/// Reads `[name]: address`, which links elsewhere on the page can use.
+priv fn definition(text: str) -> Option<(str, str)> {
+    let s: [u8] = text
+    if s.len() < 5 || s[0] != '[' || s[1] == '^' { return .None }
+    let .Some(e) = bracket_end(s, 1) else { return .None }
+    if e + 1 >= s.len() || s[e + 1] != ':' { return .None }
+    let name = label(text[1..e])
+    let to = first_part(text[e + 2..])
+    if name.is_empty() || to.is_empty() { .None } else { .Some((name, to)) }
+}
+
+priv fn definitions(lines: Vec<str>) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    let code = false
+    for line in lines {
+        let text = line.trim()
+        if is_fence(text) { code = !code }
+        if code || !text.starts_with("[") { continue }
+        if definition(text) is .Some((name, to)) { if !out.contains(name) { out.insert(move name, move to) } }
+    }
+    out
+}
+
+/// True when the line can be the first one of the settings at the top of a file, such as `title: Name`.
+priv fn is_setting(line: str) -> bool {
+    let s: [u8] = line
+    let i: u64 = 0
+    while i < s.len() && (is_word(s[i]) || s[i] == '-' || s[i] == '.') { i += 1 }
+    i > 0 && i < s.len() && s[i] == ':' && (i + 1 == s.len() || s[i + 1] == ' ')
+}
+
+/// Leaves the lists that a line with this indent is not part of.
+priv fn leave_lists(mut lists: Vec<u64>, mut counts: Vec<(u64, u8)>, ind: u64) {
+    while !lists.is_empty() && ind < lists[lists.len() - 1] { let _ = (try lists.pop()).ok() }
+    counts.truncate(lists.len())
+}
+
 pub fn read_page(lines: Vec<str>) -> Vec<Block> {
     let out: Vec<Block> = []
+    let links = definitions(lines)
     let n = lines.len()
     let i: u64 = 0
     // True while the next line can belong to the last block.
@@ -162,12 +254,14 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
     let hard = false
     // Where the text starts in every list that we are inside.
     let lists: Vec<u64> = []
+    // The last number and its sign in each of them, because only the first number of a list counts.
+    let counts: Vec<(u64, u8)> = []
     // What is left of a line after the mark of its list item, when that starts code.
     let left = ""
     // Settings between two lines of dashes at the top.
-    if n > 2 && lines[0].trim_end() == "---" {
+    if n > 2 && lines[0].trim_end() == "---" && is_setting(lines[1]) {
         for j in 1..std.num.min<u64>(n, 200) {
-            if lines[j].trim_end() == "---" {
+            if lines[j].trim_end() == "---" || lines[j].trim_end() == "..." {
                 let code: Vec<str> = []
                 for k in 1..j { code.push(lines[k].clone()) }
                 out.push(Block { part: .Code, line: 0, hint: "yaml", code: move code })
@@ -213,9 +307,13 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
                 if q < s.len() && s[q] == fence[0] && run_len(s, q) >= long && line[q..].trim_end().len() == run_len(s, q) { break }
                 code.push(line[std.num.min<u64>(q, p)..].clone())
             }
-            while !lists.is_empty() && ind < lists[lists.len() - 1] { let _ = (try lists.pop()).ok() }
+            leave_lists(mut lists, mut counts, ind)
             out.push(Block { part: .Code, line: start, depth: lists.len(), quote, hint, code: move code })
             open = false
+            continue
+        }
+        if !open && rest.starts_with("[") && definition(rest) is .Some(_) {
+            i += 1
             continue
         }
         if rest.starts_with("<!--") {
@@ -256,24 +354,33 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
         if rest.contains("|") && i + 1 < n {
             let (q, from) = quotes(lines[i + 1], quote)
             if q == quote && is_table_line(lines[i + 1][from..].trim()) {
-                let rows: Vec<Vec<Vec<Bit>>> = [table_cells(rest)]
+                let rows: Vec<Vec<Vec<Bit>>> = [table_cells(rest, links)]
+                let sides = table_sides(lines[i + 1][from..])
                 let start = i
                 i += 2
                 while i < n {
                     let (k, f) = quotes(lines[i], quote)
                     let row = lines[i][f..].trim().clone()
                     if k != quote || row.is_empty() || !row.contains("|") { break }
-                    rows.push(table_cells(row))
+                    rows.push(table_cells(row, links))
                     i += 1
                 }
-                out.push(Block { part: .Table, line: start, quote, depth: lists.len(), rows: move rows })
+                out.push(Block { part: .Table, line: start, quote, depth: lists.len(), rows: move rows, sides: move sides })
                 open = false
                 continue
             }
         }
         let m = item_mark(rest)
         if m > 0 {
+            if lists.is_empty() { counts.clear() }
             while !lists.is_empty() && ind < lists[lists.len() - 1] { let _ = (try lists.pop()).ok() }
+            let depth = lists.len()
+            counts.truncate(depth + 1)
+            let sign = text[m - 1]
+            let number: u64 = if m > 1 { (try std.num.parse_u64(rest[..m - 1])).ok().unwrap_or(1) } else { 0 }
+            if m > 1 && counts.len() == depth + 1 { if counts[depth].1 == sign { number = counts[depth].0 + 1 } }
+            for _i in counts.len()..depth + 1 { counts.push((0, 0)) }
+            counts[depth] = (number, sign)
             let words = rest[m..].trim().clone()
             let tick: Tick = if words.starts_with("[ ] ") { .Open } else if words.starts_with("[x] ") || words.starts_with("[X] ") { .Done } else { .None }
             if !(tick is .None) { words = words[4..].clone() }
@@ -281,7 +388,7 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
                 left = "${" ".repeat(ind + m + 1)}$words"
                 words = ""
             }
-            out.push(Block { part: .Item, line: i, raw: move words, depth: lists.len(), quote, mark: if m > 1 { rest[..m].clone() } else { "" }, tick })
+            out.push(Block { part: .Item, line: i, raw: move words, depth: lists.len(), quote, mark: if m > 1 { "$number${rest[m - 1..m]}" } else { "" }, tick })
             lists.push(ind + m + 1)
             if !left.is_empty() { continue }
             open = true
@@ -309,14 +416,14 @@ pub fn read_page(lines: Vec<str>) -> Vec<Block> {
             out[last - 1].raw.push(if hard { "\n" } else { " " })
             out[last - 1].raw.push(rest)
         } else {
-            while !lists.is_empty() && ind < lists[lists.len() - 1] { let _ = (try lists.pop()).ok() }
+            leave_lists(mut lists, mut counts, ind)
             out.push(Block { part: .Text, line: i, raw: rest.clone(), depth: lists.len(), quote })
             open = true
         }
         hard = body.ends_with("  ") || rest.ends_with("\\")
         i += 1
     }
-    for k in 0..out.len() { if !out[k].raw.is_empty() { out[k].bits = bits_of(out[k].raw, 0) } }
+    for k in 0..out.len() { if !out[k].raw.is_empty() { out[k].bits = bits_with(out[k].raw, 0, links) } }
     // A line with only tags has nothing to show.
     let kept: Vec<Block> = []
     for b in move out { if !(b.part is .Text) || !plain(b.bits).trim().is_empty() { kept.push(move b) } }
@@ -362,6 +469,43 @@ priv fn bracket_end(s: [u8], from: u64) -> Option<u64> {
     .None
 }
 
+/// The address without the title after it. With `<` and `>` around it, it can have spaces.
+priv fn first_part(text: str) -> str {
+    let inside = text.trim()
+    let s: [u8] = inside
+    if inside.starts_with("<") {
+        let e = std.bytes.find_byte(s, 0, s.len(), '>')
+        return inside[1..e].clone()
+    }
+    inside[..std.bytes.find_byte(s, 0, s.len(), ' ')].clone()
+}
+
+/// The character for something like `&amp;` or `&#8211;` at the start of `text`, and its length.
+priv fn entity(text: str) -> Option<(str, u64)> {
+    let s: [u8] = text
+    let most = std.num.min<u64>(s.len(), 12)
+    let e = std.bytes.find_byte(s, 0, most, ';')
+    if e >= most || e < 3 { return .None }
+    let name = text[1..e]
+    if name.starts_with("#") {
+        let hex = name.starts_with("#x") || name.starts_with("#X")
+        let digits = name[if hex { 2 } else { 1 }..]
+        if digits.is_empty() { return .None }
+        let .Some(code) = (try std.num.parse_u64_radix(digits, if hex { 16 } else { 10 })).ok() else { return .None }
+        if code < 32 || code > 0x10FFFF { return .None }
+        let raw: [u8; 4] = [0; 4]
+        let .Some(n) = (try std.bytes.encode_utf8_at(mut raw, 0, code.to_u32())).ok() else { return .None }
+        return if (try std.text.from_utf8_slice(raw[0..n])).ok() is .Some(c) { .Some((c, e + 1)) } else { .None }
+    }
+    for pair in [
+        ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "), ("copy", "©"), ("reg", "®"), ("trade", "™")
+        ("hellip", "…"), ("ndash", "–"), ("mdash", "—"), ("lsquo", "‘"), ("rsquo", "’"), ("ldquo", "“"), ("rdquo", "”"), ("laquo", "«"), ("raquo", "»")
+        ("times", "×"), ("deg", "°"), ("euro", "€"), ("middot", "·"), ("bull", "•"), ("rarr", "→"), ("larr", "←"), ("sect", "§")
+        ("aring", "å"), ("auml", "ä"), ("ouml", "ö"), ("Aring", "Å"), ("Auml", "Ä"), ("Ouml", "Ö"), ("eacute", "é"), ("uuml", "ü")
+    ] { if name == pair.0 { return .Some((pair.1.clone(), e + 1)) } }
+    .None
+}
+
 /// The address in `(address "title")`, and where it ends.
 priv fn address(line: str, from: u64) -> Option<(str, u64)> {
     let s: [u8] = line
@@ -371,10 +515,7 @@ priv fn address(line: str, from: u64) -> Option<(str, u64)> {
     while i < to {
         if s[i] == '(' { depth += 1 } else if s[i] == ')' {
             if depth == 0 {
-                let inside = line[from..i].trim()
-                let t: [u8] = inside
-                let e = std.bytes.find_byte(t, 0, t.len(), ' ')
-                return .Some((inside[..e].clone().replace("<", "").replace(">", ""), i + 1))
+                return .Some((first_part(line[from..i]), i + 1))
             }
             depth -= 1
         }
@@ -390,8 +531,8 @@ priv fn Writer.flush(mut w: Writer) {
     w.now.text = ""
 }
 
-/// Splits text into bits of one look each.
-pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
+/// Splits text into bits of one look each. `links` has the addresses that are defined on lines of their own.
+pub fn bits_with(line: str, level: u64, links: Map<str, str>) -> Vec<Bit> {
     let s: [u8] = line
     let w = Writer { now: Bit { text: "" } }
     let i: u64 = 0
@@ -435,25 +576,36 @@ pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
         if (c == '[' || picture) && bad_links < 50 && level < 4 {
             let from = if picture { i + 2 } else { i + 1 }
             if bracket_end(s, from) is .Some(e) {
-                if e + 1 < s.len() && s[e + 1] == '(' {
-                    if address(line, e + 2) is .Some((to, after)) {
-                        w.flush()
-                        if picture {
-                            let name = line[from..e].trim()
-                            w.out.push(Bit { text: if name.is_empty() { "Image" } else { "Image: $name" }, slant: true, link: to })
-                        } else {
-                            for b in bits_of(line[from..e].clone(), level + 1) {
-                                let one = b.clone()
-                                one.link = to.clone()
-                                one.bold = one.bold || w.now.bold
-                                one.slant = one.slant || w.now.slant
-                                one.gone = one.gone || w.now.gone
-                                w.out.push(move one)
-                            }
+                let found: Option<(str, u64)> = .None
+                if e + 1 < s.len() && s[e + 1] == '(' { found = address(line, e + 2) } else if !links.is_empty() {
+                    let name = line[from..e].clone()
+                    let after = e + 1
+                    if after < s.len() && s[after] == '[' {
+                        if bracket_end(s, after + 1) is .Some(z) {
+                            if z > after + 1 { name = line[after + 1..z].clone() }
+                            after = z + 1
                         }
-                        i = after
-                        continue
                     }
+                    if links.get_cloned(label(name)) is .Some(to) { found = .Some((to, after)) }
+                }
+                if found is .Some((to, after)) {
+                    w.flush()
+                    if picture {
+                        let name = line[from..e].trim()
+                        let far = to.lower().starts_with("http://") || to.lower().starts_with("https://")
+                        w.out.push(Bit { text: if name.is_empty() { "Image" } else { "Image: $name" }, slant: true, link: if far { to.clone() } else { "" }, pic: to.clone() })
+                    } else {
+                        for b in bits_with(line[from..e].clone(), level + 1, links) {
+                            let one = b.clone()
+                            one.link = to.clone()
+                            one.bold = one.bold || w.now.bold
+                            one.slant = one.slant || w.now.slant
+                            one.gone = one.gone || w.now.gone
+                            w.out.push(move one)
+                        }
+                    }
+                    i = after
+                    continue
                 }
             } else { bad_links += 1 }
         }
@@ -530,15 +682,11 @@ pub fn bits_of(line: str, level: u64) -> Vec<Bit> {
             continue
         }
         if c == '&' {
-            let hit = false
-            for pair in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " ")] {
-                if !hit && line[i..].starts_with(pair.0) {
-                    w.now.text.push(pair.1)
-                    i += pair.0.len()
-                    hit = true
-                }
+            if entity(line[i..]) is .Some((c2, n)) {
+                w.now.text.push(c2)
+                i += n
+                continue
             }
-            if hit { continue }
         }
         let e = i + 1
         while e < s.len() && (is_letter(s[e]) || s[e] == ' ') && s[e] != 'h' { e += 1 }
@@ -572,7 +720,17 @@ priv fn add_words(bits: Vec<Bit>, bold: bool, size: f32, mut out: Map<Word, f32>
         for line in b.text.split("\n") { for word in line.split(" ") {
             if word.is_empty() { continue }
             let key = word_of(face, size, word)
-            if !out.contains(key) { out.insert(move key, 0.0) }
+            if out.contains(key) { continue }
+            out.insert(move key, 0.0)
+            // Single characters tell where in a word the mouse is, and where a search hit starts.
+            let s: [u8] = word
+            let i: u64 = 0
+            while i < s.len() {
+                let e = next_char(s, i)
+                let one = word_of(face, size, word[i..e].clone())
+                if !out.contains(one) { out.insert(move one, 0.0) }
+                i = e
+            }
         } }
     }
 }
@@ -592,7 +750,7 @@ pub fn page_words(blocks: Vec<Block>, font: f32) -> Map<Word, f32> {
 }
 
 /// Widths of words.
-priv struct Ruler { widths: Map<Word, f32>, ratio: f32 }
+pub struct Ruler { widths: Map<Word, f32> = Map.new<Word, f32>(), ratio: f32 = 0.6 }
 
 priv fn Ruler.word(r: Ruler, face: u8, size: f32, word: str) -> f32 {
     if face == CODE { return visual_col(word, word.len()).to_f32() * r.ratio * size }
@@ -621,43 +779,100 @@ priv fn Ruler.bits(r: Ruler, bits: Vec<Bit>, bold: bool, size: f32) -> f32 {
     w
 }
 
-/// Puts one run of text on the page, with what is behind and under it.
-priv fn Page.put(mut p: Page, r: Ruler, b: Bit, text: str, face: u8, size: f32, soft: bool, x: f32, y: f32, w: f32, lh: f32) {
+/// Width of the first `n` bytes of a word.
+pub fn Ruler.part(r: Ruler, p: Piece, n: u64) -> f32 {
+    if n == 0 { return 0.0 }
+    if p.face == CODE { return visual_col(p.text, n).to_f32() * r.ratio * p.size }
+    if n >= p.text.len() { return p.w }
+    let s: [u8] = p.text
+    let part: f32 = 0.0
+    let whole: f32 = 0.0
+    let i: u64 = 0
+    while i < s.len() {
+        let e = next_char(s, i)
+        let w = r.widths.get_cloned(word_of(p.face, p.size, p.text[i..e].clone())) ?? 0.0
+        if w <= 0.0 { w = p.size * 0.52 * (e - i).to_f32() }
+        if i < n { part += w }
+        whole += w
+        i = e
+    }
+    // Together the letters can be a little narrower than one by one.
+    if whole > 0.0 { part / whole * p.w } else { 0.0 }
+}
+
+/// Starts a new row in the text that can be searched and copied.
+priv fn Page.open_row(mut p: Page, gap: Gap) {
+    p.rows.push("")
+    p.gaps.push(gap)
+    p.starts.push(p.pieces.len())
+}
+
+/// Puts one run of text on the page, with what is behind and under it. `from` is where it starts in its row.
+priv fn Page.put(mut p: Page, r: Ruler, b: Bit, text: str, from: u64, face: u8, size: f32, base: Ink, x: f32, y: f32, w: f32, lh: f32) {
     if text.trim().is_empty() { return }
     if b.code { p.forms.push(Form { x: x - 3.0, y: y + lh * 0.12, w: w + 6.0, h: lh * 0.76, shape: .Chip }) }
     if !b.link.is_empty() { p.forms.push(Form { x, y: y + lh * 0.5 + size * 0.55, w, h: 1.0, shape: .Under }) }
     if b.gone { p.forms.push(Form { x, y: y + lh * 0.5 + 0.5, w, h: 1.0, shape: .Strike }) }
-    let ink: Ink = if !b.link.is_empty() { .Link } else if soft || b.gone { .Soft } else { .Text }
+    let ink: Ink = if !b.link.is_empty() { .Link } else if b.gone || !b.pic.is_empty() || base == .Soft { .Soft } else if b.code { .Code } else if base != .Text { base } else if b.bold { .Bold } else if b.slant { .Slant } else { .Text }
+    let row = p.rows.len() - 1
+    let i = from
     // Every word has a place of its own. A long run is drawn a little wider than its words are together.
     let at = x
     let gap = r.space(face, size)
     for word in text.split(" ") {
         if !word.is_empty() {
             let wide = r.word(face, size, word)
-            p.pieces.push(Piece { x: at, y, w: std.num.min<f32>(wide, w), h: lh, text: word.clone(), face, size, ink, link: b.link.clone() })
+            p.pieces.push(Piece { x: at, y, w: std.num.min<f32>(wide, w), h: lh, text: word.clone(), face, size, ink, link: b.link.clone(), row, from: i })
             at += wide
+            i += word.len()
         }
+        i += 1
         at += gap
     }
 }
 
 /// Breaks `bits` into lines that are `width` wide. Returns where the next line would start.
-priv fn Page.flow(mut p: Page, r: Ruler, bits: Vec<Bit>, x0: f32, y0: f32, width: f32, size: f32, bold: bool, soft: bool) -> f32 {
+/// Pictures with a size in `pics` are shown, and the others by their name.
+priv fn Page.flow(mut p: Page, r: Ruler, pics: Map<str, (f32, f32)>, bits: Vec<Bit>, x0: f32, y0: f32, width: f32, size: f32, bold: bool, base: Ink) -> f32 {
     let lh = std.f32.round(size * 1.6)
     let x: f32 = 0.0
     let y = y0
+    let row = p.rows.len() - 1
+    // True right under a large picture, where a line has begun but is still empty.
+    let fresh = false
     for b in bits {
+        if !b.pic.is_empty() {
+            if pics.get_cloned(b.pic) is .Some((pw, ph)) {
+                let scale = std.num.min<f32>(width / pw, 1.0)
+                let w = pw * scale
+                let h = ph * scale
+                let small = h <= lh * 1.3
+                if x > 0.0 && (!small || x + w > width) {
+                    x = 0.0
+                    y += lh
+                }
+                p.spots.push(Spot { x: x0 + x, y: if small { y + (lh - h) * 0.5 } else { y + 4.0 }, w, h, src: b.pic.clone(), link: b.link.clone(), name: b.text.clone() })
+                if small { x += w } else { y += h + 8.0 }
+                fresh = !small
+                continue
+            }
+        }
+        if !b.text.trim().is_empty() { fresh = false }
+        let begin = p.rows[row].len()
+        p.rows[row].push(b.text)
         let s: [u8] = b.text
         let face = face_of(b, bold)
         let z = if b.code { size * 0.9 } else { size }
         let gap = r.space(face, z)
         if b.code && x > 0.0 { x += 3.0 }
         let run = ""
+        // Where the run starts in the text of the bit.
+        let head: u64 = 0
         let start = x
         let i: u64 = 0
         while i < s.len() {
             if s[i] == '\n' {
-                p.put(r, b, run, face, z, soft, x0 + start, y, x - start, lh)
+                p.put(r, b, run, begin + head, face, z, base, x0 + start, y, x - start, lh)
                 run = ""
                 x = 0.0
                 start = 0.0
@@ -679,7 +894,7 @@ priv fn Page.flow(mut p: Page, r: Ruler, bits: Vec<Bit>, x0: f32, y0: f32, width
             // A comma after a link stays on its line.
             let tied = i == 0 && e - i <= 2 && x > 0.0
             if x + w > width && x > 0.0 && !tied {
-                p.put(r, b, run.trim_end().clone(), face, z, soft, x0 + start, y, std.num.max<f32>(x - start - (if run.ends_with(" ") { gap } else { 0.0 }), 0.0), lh)
+                p.put(r, b, run.trim_end().clone(), begin + head, face, z, base, x0 + start, y, std.num.max<f32>(x - start - (if run.ends_with(" ") { gap } else { 0.0 }), 0.0), lh)
                 run = ""
                 x = 0.0
                 start = 0.0
@@ -689,33 +904,43 @@ priv fn Page.flow(mut p: Page, r: Ruler, bits: Vec<Bit>, x0: f32, y0: f32, width
                 // Longer than a whole line, such as an address: cut where it fits.
                 let n = b.text.floor_char_boundary(i + std.num.max<u64>(((e - i).to_f32() * width / w * 0.95).to_u64(), 4))
                 if n > i && n < e {
-                    p.put(r, b, b.text[i..n].clone(), face, z, soft, x0, y, width, lh)
+                    p.put(r, b, b.text[i..n].clone(), begin + i, face, z, base, x0, y, width, lh)
                     y += lh
                     i = n
                     continue
                 }
             }
+            if run.is_empty() { head = i }
             run.push(b.text[i..e])
             x += w
             i = e
         }
-        p.put(r, b, run, face, z, soft, x0 + start, y, x - start, lh)
+        p.put(r, b, run, begin + head, face, z, base, x0 + start, y, x - start, lh)
         if b.code { x += 3.0 }
     }
-    y + lh
+    if fresh { y } else { y + lh }
 }
+
+/// Room for the copy button in a block of code.
+pub const COPY_W: f32 = 30.0
 
 /// Code keeps its lines. What does not fit goes on below.
 priv fn Page.code(mut p: Page, ratio: f32, b: Block, x: f32, y0: f32, width: f32, size: f32) -> f32 {
     let lh = std.f32.round(size * 1.5)
     let cw = size * ratio
-    let most = std.num.max<u64>(((width - 28.0) / cw).to_u64(), 8)
+    // The copy button has the right edge for itself.
+    let most = std.num.max<u64>(((width - 28.0 - COPY_W) / cw).to_u64(), 8)
     let y = y0 + 11.0
     let back = p.forms.len()
     p.forms.push(Form { x, y: y0, w: width, h: 0.0, shape: .Back })
     let st = syntax.start(b.hint)
     let spans: Vec<syntax.Span> = []
+    let first = true
     for line in b.code {
+        p.open_row(if first { .Blank } else { .Line })
+        first = false
+        let row = p.rows.len() - 1
+        p.rows[row].push(line)
         spans.clear()
         if line.len() <= REACH { syntax.lex_line(mut st, line, mut spans) }
         if spans.is_empty() && !line.is_empty() { spans.push(syntax.Span { start: 0, end: line.len(), tone: .Plain }) }
@@ -734,25 +959,55 @@ priv fn Page.code(mut p: Page, ratio: f32, b: Block, x: f32, y0: f32, width: f32
                 }
                 let text = line[from..at]
                 if text.trim().is_empty() { continue }
-                let row = begin / most
-                p.pieces.push(Piece { x: x + 14.0 + (begin % most).to_f32() * cw, y: y + row.to_f32() * lh, w: (col - begin).to_f32() * cw + cw, h: lh, text: text.clone(), face: CODE, size, ink: .Tone(sp.tone), link: "" })
+                let down = begin / most
+                p.pieces.push(Piece { x: x + 14.0 + (begin % most).to_f32() * cw, y: y + down.to_f32() * lh, w: (col - begin).to_f32() * cw + cw, h: lh, text: text.clone(), face: CODE, size, ink: .Tone(sp.tone), link: "", row, from })
             }
         }
         y += lh * (if col == 0 { 1 } else { (col - 1) / most + 1 }).to_f32()
     }
     y += 11.0
     p.forms[back].h = y - y0
+    let text = join_lines(b.code)
+    if !text.trim().is_empty() { p.codes.push(CodeBox { x, y: y0, w: width, h: y - y0, text: text.trim_end().clone() }) }
     y
 }
 
-priv fn Page.table(mut p: Page, r: Ruler, rows: Vec<Vec<Vec<Bit>>>, x: f32, y0: f32, width: f32, size: f32) -> f32 {
-    let n = rows[0].len()
+priv fn line_no(down: f32, lh: f32) -> u64 { std.num.max<f32>(down / lh, 0.0).to_u64() }
+priv fn moved(by: Vec<f32>, down: f32, lh: f32) -> f32 {
+    let n = line_no(down, lh)
+    if n < by.len() { by[n] } else { 0.0 }
+}
+
+/// Moves the lines of a cell to the middle or the right. `marks` tells what was on the page before the cell.
+priv fn Page.shift(mut p: Page, side: Side, marks: (u64, u64, u64), x: f32, y: f32, width: f32, lh: f32) {
+    if side is .Left { return }
+    let ends: Vec<f32> = []
+    for k in marks.0..p.pieces.len() {
+        let n = line_no(p.pieces[k].y + 1.0 - y, lh)
+        for _i in ends.len()..std.num.max<u64>(n + 1, ends.len()) { ends.push(0.0) }
+        ends[n] = std.num.max<f32>(ends[n], p.pieces[k].x + p.pieces[k].w - x)
+    }
+    for k in marks.2..p.spots.len() {
+        let n = line_no(p.spots[k].y - y, lh)
+        for _i in ends.len()..std.num.max<u64>(n + 1, ends.len()) { ends.push(0.0) }
+        ends[n] = std.num.max<f32>(ends[n], p.spots[k].x + p.spots[k].w - x)
+    }
+    let part: f32 = if side is .Middle { 0.5 } else { 1.0 }
+    let by: Vec<f32> = []
+    for end in ends { by.push(std.num.max<f32>(width - end, 0.0) * part) }
+    for k in marks.0..p.pieces.len() { p.pieces[k].x += moved(by, p.pieces[k].y + 1.0 - y, lh) }
+    for k in marks.1..p.forms.len() { p.forms[k].x += moved(by, p.forms[k].y - y, lh) }
+    for k in marks.2..p.spots.len() { p.spots[k].x += moved(by, p.spots[k].y - y, lh) }
+}
+
+priv fn Page.table(mut p: Page, r: Ruler, pics: Map<str, (f32, f32)>, b: Block, x: f32, y0: f32, width: f32, size: f32) -> f32 {
+    let n = b.rows[0].len()
     if n == 0 { return y0 }
     let wide: Vec<f32> = []
     let sum: f32 = 0.0
     for c in 0..n {
         let most: f32 = 24.0
-        for i in 0..rows.len() { if c < rows[i].len() { most = std.num.max<f32>(most, r.bits(rows[i][c], i == 0, size) + 24.0) } }
+        for i in 0..b.rows.len() { if c < b.rows[i].len() { most = std.num.max<f32>(most, r.bits(b.rows[i][c], i == 0, size) + 24.0) } }
         wide.push(most)
         sum += most
     }
@@ -766,17 +1021,54 @@ priv fn Page.table(mut p: Page, r: Ruler, rows: Vec<Vec<Vec<Bit>>>, x: f32, y0: 
         sum = width
     }
     let y = y0
-    for i in 0..rows.len() {
+    let lh = std.f32.round(size * 1.6)
+    let ends: Vec<f32> = []
+    for i in 0..b.rows.len() {
         let left = x
         let low = y
+        // Behind the text, so it comes first and gets its height afterwards.
+        let back = p.forms.len()
+        let shape: Shape = if i == 0 { .Top } else if i + 1 == b.rows.len() { .Last } else { .Stripe }
+        if i % 2 == 0 { p.forms.push(Form { x, y, w: sum, h: 0.0, shape }) }
         for c in 0..n {
-            if c < rows[i].len() { low = std.num.max<f32>(low, p.flow(r, rows[i][c], left + 12.0, y + 6.0, std.num.max<f32>(wide[c] - 22.0, 20.0), size, i == 0, false)) }
+            p.open_row(if c > 0 { .Tab } else if i > 0 { .Line } else { .Blank })
+            if c < b.rows[i].len() {
+                let marks = (p.pieces.len(), p.forms.len(), p.spots.len())
+                let room = std.num.max<f32>(wide[c] - 22.0, 20.0)
+                low = std.num.max<f32>(low, p.flow(r, pics, b.rows[i][c], left + 12.0, y + 6.0, room, size, i == 0, if i == 0 { .Top } else { .Text }))
+                if c < b.sides.len() { p.shift(b.sides[c], marks, left + 12.0, y + 6.0, room - 2.0, lh) }
+            }
             left += wide[c]
         }
-        y = std.num.max<f32>(low, y + std.f32.round(size * 1.6) + 6.0) + 6.0
-        p.forms.push(Form { x, y, w: sum, h: 1.0, shape: .Rule })
+        let end = std.num.max<f32>(low, y + lh + 6.0) + 6.0
+        if i % 2 == 0 { p.forms[back].h = end - y }
+        y = end
+        ends.push(y)
     }
+    // On top of the backgrounds, which would hide them.
+    for i in 0..ends.len() - 1 { p.forms.push(Form { x, y: ends[i], w: sum, h: 1.0, shape: .Rule }) }
+    let left = x
+    for c in 0..n - 1 {
+        left += wide[c]
+        p.forms.push(Form { x: left, y: y0, w: 1.0, h: y - y0, shape: .Wall })
+    }
+    p.forms.push(Form { x, y: y0, w: sum, h: y - y0, shape: .Frame })
     y
+}
+
+/// Draws a line through the text of the last row, for something that is done.
+priv fn Page.strike(mut p: Page, size: f32, first: u64) {
+    let row = p.rows.len() - 1
+    // Text that is struck out in the file has its line already.
+    for k in first..p.forms.len() { if p.forms[k].shape is .Strike { return } }
+    let k = p.starts[row]
+    while k < p.pieces.len() {
+        let from = k
+        while k + 1 < p.pieces.len() && p.pieces[k + 1].y == p.pieces[from].y { k += 1 }
+        let x = p.pieces[from].x
+        p.forms.push(Form { x, y: p.pieces[from].y + p.pieces[from].h * 0.5 + 0.5, w: p.pieces[k].x + p.pieces[k].w - x, h: 1.0, shape: .Strike })
+        k += 1
+    }
 }
 
 /// The name that a link to a heading uses.
@@ -797,7 +1089,8 @@ pub fn anchor(text: str) -> str {
 }
 
 /// Gives everything its place. `w` is the width of the window and `font` the size of the code.
-pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: f32, font: f32) -> Page {
+/// `pics` has the size of every picture that can be shown, by its address in the text.
+pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, pics: Map<str, (f32, f32)>, ratio: f32, w: f32, font: f32) -> Page {
     let p = Page { made: true, w, size: font, ratio }
     let r = Ruler { widths: move widths, ratio }
     let width = std.num.min<f32>(w - 56.0, PAGE_W)
@@ -809,6 +1102,8 @@ pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: 
     let quoted_before: u64 = 0
     // An item with nothing but code: the code stands next to its mark.
     let joined = false
+    // How many headings have the same name. The second one gets -1 after it, and so on.
+    let names = Map.new<str, u64>()
     for b in blocks {
         let top = y
         if i > 0 && !joined {
@@ -821,14 +1116,28 @@ pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: 
         p.lines.push((b.line, y))
         let x = x0 + b.quote.to_f32() * 18.0 + b.depth.to_f32() * 25.0
         let room = std.num.max<f32>(width - (x - x0), 80.0)
-        let soft = b.quote > 0
+        let base: Ink = if b.quote > 0 { .Soft } else { .Text }
+        let gap: Gap = if b.part is .Item && before is .Item { .Line } else { .Blank }
         let from = y
         match b.part {
-            .Text => y = p.flow(r, b.bits, x, y, room, size, false, soft)
+            .Text => {
+                p.open_row(gap)
+                y = p.flow(r, pics, b.bits, x, y, room, size, false, base)
+            }
             .Head(n) => {
-                p.heads.push((anchor(plain(b.bits)), y))
+                let name = anchor(plain(b.bits))
+                let same = names.get_cloned(name) ?? 0
+                names.insert(name.clone(), same + 1)
+                p.heads.push((if same > 0 { "$name-$same" } else { move name }, y))
                 let big = size * head_scale(n)
-                y = p.flow(r, b.bits, x, y, room, big, true, n == 6)
+                p.open_row(gap)
+                let first = p.pieces.len()
+                y = p.flow(r, pics, b.bits, x, y, room, big, true, .Head(n))
+                if n == 1 {
+                    let end = x
+                    for k in first..p.pieces.len() { end = std.num.max<f32>(end, p.pieces[k].x + p.pieces[k].w) }
+                    p.titles.push((p.rows.len() - 1, x, end - x))
+                }
                 if n <= 2 {
                     y += 5.0
                     p.forms.push(Form { x, y, w: room, h: 1.0, shape: .Rule })
@@ -845,7 +1154,11 @@ pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: 
                         p.pieces.push(Piece { x: std.num.max<f32>(x + 19.0 - wide, x0 - 24.0), y, w: wide, h: lh, text: b.mark.clone(), face: 0, size, ink: .Soft, link: "" })
                     }
                 }
-                y = p.flow(r, b.bits, x + 25.0, y, room - 25.0, size, false, soft || b.tick is .Done)
+                p.open_row(gap)
+                let done = b.tick is .Done
+                let first = p.forms.len()
+                y = p.flow(r, pics, b.bits, x + 25.0, y, room - 25.0, size, false, if done { .Soft } else { base })
+                if done { p.strike(size, first) }
                 if plain(b.bits).is_empty() { y = from }
             }
             .Code => y = p.code(ratio, b, x, y, room, font)
@@ -853,7 +1166,7 @@ pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: 
                 p.forms.push(Form { x, y: y + 4.0, w: room, h: 1.0, shape: .Rule })
                 y += 9.0
             }
-            .Table => y = p.table(r, b.rows, x, y, room, size)
+            .Table => y = p.table(r, pics, b, x, y, room, size)
         }
         for q in 0..b.quote {
             // A quote with several paragraphs has one line along all of them.
@@ -866,5 +1179,127 @@ pub fn lay_page(blocks: Vec<Block>, move widths: Map<Word, f32>, ratio: f32, w: 
         i += 1
     }
     p.h = y + 48.0
+    p.ruler = move r
     p
+}
+
+// ---- Searching and selecting
+
+/// The stretches of the page that `from..to` covers, one for each line on the screen: x, y, width and height.
+pub fn Page.bands(p: Page, from: Pos, to: Pos, top: f32, low: f32) -> Vec<(f32, f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32, f32)> = []
+    if p.rows.is_empty() { return out }
+    let k = p.starts[std.num.min<u64>(from.line, p.starts.len() - 1)]
+    let row = NO_ROW
+    // The rows follow each other, and so do their pieces.
+    while k < p.pieces.len() {
+        let one = p.pieces[k]
+        k += 1
+        if one.row == NO_ROW { continue }
+        if one.row > to.line { break }
+        if one.y + one.h < top || one.y > low { continue }
+        let lo = if one.row == from.line && from.col > one.from { from.col - one.from } else { 0 }
+        let hi = if one.row == to.line { if to.col > one.from { std.num.min<u64>(to.col - one.from, one.text.len()) } else { 0 } } else { one.text.len() }
+        if lo >= hi { continue }
+        let x = one.x + p.ruler.part(one, lo)
+        let end = one.x + p.ruler.part(one, hi)
+        let n = out.len()
+        // Words next to each other are one stretch, with the space between them.
+        if n > 0 && lo == 0 && one.row == row && out[n - 1].1 == one.y && x >= out[n - 1].0 && x - out[n - 1].0 - out[n - 1].2 < one.size * 2.0 {
+            out[n - 1].2 = end - out[n - 1].0
+        } else { out.push((x, one.y, end - x, one.h)) }
+        row = one.row
+    }
+    out
+}
+
+/// The row at a height on the page, or the last one before it.
+pub fn Page.first_row(p: Page, y: f32) -> u64 {
+    // Rows go down the page, apart from the cells of a table, which stand next to each other.
+    let lo: u64 = 0
+    let hi = p.starts.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let k = p.starts[mid]
+        if k < p.pieces.len() && p.pieces[k].y < y { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The first row that can be seen from a height on the page. A long paragraph that starts higher up counts,
+/// and so do all cells next to each other in a table.
+pub fn Page.first_seen(p: Page, y: f32) -> u64 {
+    let k = p.first_row(y)
+    if k > 0 { k -= 1 }
+    while k > 0 && p.gaps[k] is .Tab { k -= 1 }
+    k
+}
+
+/// The place in the text that is closest to a point on the page.
+pub fn Page.at(p: Page, x: f32, y: f32) -> Pos {
+    let best: u64 = NO_ROW
+    let least: f32 = 1.0e12
+    for k in 0..p.pieces.len() {
+        let one = p.pieces[k]
+        if one.row == NO_ROW { continue }
+        let dy = if y < one.y { one.y - y } else if y > one.y + one.h { y - one.y - one.h } else { 0.0 }
+        let dx = if x < one.x { one.x - x } else if x > one.x + one.w { x - one.x - one.w } else { 0.0 }
+        // The line counts more than how far along it the point is.
+        let far = dy * 10_000.0 + dx
+        if far < least {
+            least = far
+            best = k
+        }
+    }
+    if best == NO_ROW { return Pos {} }
+    let one = p.pieces[best]
+    let s: [u8] = one.text
+    let i: u64 = 0
+    while i < s.len() {
+        let e = next_char(s, i)
+        if x < one.x + (p.ruler.part(one, i) + p.ruler.part(one, e)) * 0.5 { break }
+        i = e
+    }
+    Pos { line: one.row, col: one.from + i }
+}
+
+/// How far down the page a place in the text is.
+pub fn Page.y_of(p: Page, at: Pos) -> f32 {
+    if at.line >= p.starts.len() { return 0.0 }
+    let y: f32 = 0.0
+    for k in p.starts[at.line]..p.pieces.len() {
+        if p.pieces[k].row != at.line && p.pieces[k].row != NO_ROW { break }
+        if p.pieces[k].row == at.line && (y == 0.0 || p.pieces[k].from <= at.col) { y = p.pieces[k].y }
+    }
+    y
+}
+
+/// The text between two places, the way it looks on the page.
+pub fn Page.slice(p: Page, from: Pos, to: Pos) -> str {
+    let out = ""
+    if from.line >= p.rows.len() { return out }
+    for i in from.line..std.num.min<u64>(to.line + 1, p.rows.len()) {
+        if i > from.line { out.push(match p.gaps[i] { .Line => "\n", .Blank => "\n\n", .Tab => "\t" }) }
+        let n = p.rows[i].len()
+        let lo = if i == from.line { std.num.min<u64>(from.col, n) } else { 0 }
+        let hi = if i == to.line { std.num.min<u64>(to.col, n) } else { n }
+        if lo < hi { out.push(p.rows[i][lo..hi]) }
+    }
+    out
+}
+
+pub fn Page.end(p: Page) -> Pos {
+    let n = p.rows.len()
+    if n == 0 { Pos {} } else { Pos { line: n - 1, col: p.rows[n - 1].len() } }
+}
+
+/// The word around a place.
+pub fn Page.word_at(p: Page, at: Pos) -> (Pos, Pos) {
+    if at.line >= p.rows.len() { return (at, at) }
+    let s: [u8] = p.rows[at.line]
+    let lo = std.num.min<u64>(at.col, s.len())
+    let hi = lo
+    while lo > 0 && is_word(s[lo - 1]) { lo -= 1 }
+    while hi < s.len() && is_word(s[hi]) { hi += 1 }
+    (Pos { line: at.line, col: lo }, Pos { line: at.line, col: hi })
 }

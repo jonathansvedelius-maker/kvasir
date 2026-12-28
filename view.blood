@@ -117,7 +117,12 @@ priv fn draw_editor(a: App, l: Look, mut v: ui.View<Msg>) {
     let reads = a.docs[a.tab].reads()
     v.row("edit", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
         if reads {
-            v.stack("page", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => draw_page(a, l, h, mut v) }
+            v.stack("page", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+                if a.has_sky() && a.sky is .Some(id) { v.image("sky", ui.Size { w: a.w, h }, id) }
+                v.stack("paper", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_page(a, l, h, mut v) }
+                draw_pictures(a, h, mut v)
+                draw_copies(a, l, h, mut v)
+            }
             return
         }
         v.stack("nums", ui.Box { w: .Fixed { pt: a.gutter() }, h: .Fill, style: clip }) { mut v => draw_numbers(a, l, h, mut v) }
@@ -126,9 +131,14 @@ priv fn draw_editor(a: App, l: Look, mut v: ui.View<Msg>) {
     }
     v.on_input { move e =>
         match e.kind {
-            .Down { button, clicks } => if button is .Left { .Send(.Down { x: e.x, y: e.y, clicks, shift: e.mods.shift }) } else { .Take }
-            .Move => if !(a.grab is .None) { .Send(.Drag { x: e.x, y: e.y }) } else if a.on_bar(e.x) != a.near { .Send(.Near(!a.near)) } else { .Pass }
-            .Leave => if a.near { .Send(.Near(false)) } else { .Pass }
+            .Down { button, clicks } => if button is .Left { .Send(.Down { x: e.x, y: e.y, clicks, shift: e.mods.shift }) } else if button is .Middle && reads { .Send(.Middle { x: e.x, y: e.y }) } else { .Take }
+            .Move => {
+                if !(a.grab is .None) { return .Send(.Drag { x: e.x, y: e.y }) }
+                if a.on_bar(e.x) != a.near { return .Send(.Near(!a.near)) }
+                let hot = a.hot_at(e.x, e.y)
+                if hot != a.hot { .Send(.Hover(hot)) } else { .Pass }
+            }
+            .Leave => if a.near { .Send(.Near(false)) } else if !(a.hot is .None) { .Send(.Hover(.None)) } else { .Pass }
             .Up { .. } | .Cancel => .Send(.Release)
             .Wheel { dx, dy, precise } => .Send(.Wheel { dx, dy, precise, mods: e.mods })
             _ => keys(e)
@@ -140,6 +150,7 @@ priv fn draw_editor(a: App, l: Look, mut v: ui.View<Msg>) {
 /// A Markdown file as a page. `lay_page` has given everything its place.
 priv fn draw_page(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
     let y0 = a.docs[a.tab].y
+    let k = a.themes[a.theme_now()].inks()
     for f in a.docs[a.tab].page.forms {
         if f.y + f.h < y0 || f.y > y0 + h { continue }
         // A long box is cut to the window, with room for its corners outside.
@@ -148,22 +159,113 @@ priv fn draw_page(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
         let _ = v.paint_rect(match f.shape {
             .Back => ui.PaintRect { at, fill: rgb(l.row), radius: 8.0, border_w: 1.0, border_color: rgb(l.line) }
             .Chip => ui.PaintRect { at, fill: rgb(l.row), radius: 4.0, border_w: 1.0, border_color: rgb(l.line) }
-            .Bar => ui.PaintRect { at, fill: rgba(l.accent, 0.6) }
-            .Rule => ui.PaintRect { at, fill: rgb(l.line) }
+            .Bar => ui.PaintRect { at, fill: rgb(k.quote) }
+            .Top | .Last => ui.PaintRect { at, fill: rgb(if f.shape is .Top { k.top_back } else { k.stripe }), radius: 8.0 }
+            .Stripe => ui.PaintRect { at, fill: rgb(k.stripe) }
+            .Frame => ui.PaintRect { at, fill: ui.Color.clear(), radius: 8.0, border_w: 1.0, border_color: rgb(l.line) }
+            .Rule | .Wall => ui.PaintRect { at, fill: rgb(l.line) }
             .Under => ui.PaintRect { at, fill: rgba(l.accent, 0.5) }
             .Strike => ui.PaintRect { at, fill: rgb(l.soft) }
             .Dot => ui.PaintRect { at, fill: rgb(l.accent), radius: 2.5 }
             .Open => ui.PaintRect { at, fill: rgb(l.bg), radius: 3.5, border_w: 1.5, border_color: rgb(l.faint) }
             .Done => ui.PaintRect { at, fill: rgb(l.accent), radius: 3.5 }
         })
+        // Only the outer corners of a table are round.
+        if f.shape is .Top { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.x, f.y - y0 + f.h - 9.0, f.w, 9.0), fill: rgb(k.top_back) }) }
+        if f.shape is .Last { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.x, f.y - y0, f.w, 9.0), fill: rgb(k.stripe) }) }
         if f.shape is .Done { let _ = v.paint_text("✓", ui.PaintText { at: ui.Rect.new(f.x, f.y - y0 - 3.0, f.w, f.h + 6.0), color: rgb(l.bg), font: ui.Font { align: .Center, ..ui_font(11.0, 2) }, pin_y: .Start }) }
+    }
+    let (from, to) = a.sel()
+    if !a.query.text.is_empty() {
+        let first = a.docs[a.tab].page.first_seen(y0)
+        let last = a.docs[a.tab].page.first_row(y0 + h)
+        for hit in a.hits {
+            let lo = Pos { line: hit.line, col: hit.lo }
+            let hi = Pos { line: hit.line, col: hit.hi }
+            if hit.line < first { continue }
+            if hit.line > last { break }
+            let chosen = lo == from && hi == to
+            for b in a.docs[a.tab].page.bands(lo, hi, y0, y0 + h) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.0 - 1.0, b.1 - y0 + b.3 * 0.1, b.2 + 2.0, b.3 * 0.8), fill: rgb(if chosen { k.hit_now } else { k.hit }), radius: 3.0 }) }
+        }
+    }
+    if from != to && (a.query.text.is_empty() || a.hit_no() == 0) {
+        for b in a.docs[a.tab].page.bands(from, to, y0, y0 + h) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.0, b.1 - y0, b.2, b.3), fill: rgb(l.select) }) }
     }
     for p in a.docs[a.tab].page.pieces {
         if p.y + p.h < y0 || p.y > y0 + h { continue }
-        let color = match p.ink { .Text => l.text, .Soft => l.soft, .Link => l.accent, .Tone(t) => l.tone(t) }
+        if p.ink == .Head(1) && a.has_sky() {
+            draw_title(a, k, p, y0, mut v)
+            continue
+        }
+        let color = match p.ink {
+            .Text => l.text
+            .Soft => l.soft
+            .Link => l.accent
+            .Bold => k.bold
+            .Slant => k.slant
+            .Code => k.code
+            .Top => k.top
+            .Head(n) => k.heads[std.num.min<u64>(n, 6) - 1]
+            .Tone(t) => l.tone(t)
+        }
         let _ = v.paint_text(p.text, ui.PaintText { at: ui.Rect.new(p.x, p.y - y0, p.w + 40.0, p.h), color: rgb(color), font: ui_font(p.size, p.face), pin_y: .Start })
     }
+    if a.docs[a.tab].page.made && a.docs[a.tab].page.rows.is_empty() && a.docs[a.tab].page.spots.is_empty() {
+        let _ = v.paint_text("This file has nothing to show.", ui.PaintText { at: ui.Rect.new(0.0, h * 0.3, a.w, 24.0), color: rgb(l.soft), font: ui.Font { align: .Center, ..ui_font(14.0, 0) } })
+    }
     draw_bar(a, l, a.w, mut v)
+}
+
+/// A large heading in the Aurora themes. Its colour changes letter by letter.
+priv fn draw_title(a: App, k: Inks, p: Piece, y0: f32, mut v: ui.View<Msg>) {
+    let x: f32 = p.x
+    let wide: f32 = p.w
+    for t in a.docs[a.tab].page.titles { if t.0 == p.row { x = t.1; wide = t.2 } }
+    let s: [u8] = p.text
+    let i: u64 = 0
+    while i < s.len() {
+        let e = next_char(s, i)
+        let at = p.x + a.docs[a.tab].page.ruler.part(p, i)
+        let part = std.f32.clamp((at - x) / std.num.max<f32>(wide, 1.0), 0.0, 1.0)
+        let _ = v.paint_text(p.text[i..e], ui.PaintText { at: ui.Rect.new(at, p.y - y0, p.size * 2.0, p.h), color: rgb(k.along(part)), font: ui_font(p.size, p.face), pin_y: .Start })
+        i = e
+    }
+}
+
+/// Puts something at a place in the window. What starts above the page is cut off there.
+priv fn place(mut v: ui.View<Msg>, name: str, i: u64, x: f32, y: f32, h: f32, inside: (mut ui.View<Msg>) -> ()) {
+    if y >= 0.0 {
+        v.col_at(name, i, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => inside(mut v) }
+        return
+    }
+    let clip = v.style(ui.Style { clip_children: true, ..ui.Style.plain() })
+    v.col_at(name, i, ui.Box { w: .Fill, h: .Fixed { pt: std.num.max<f32>(h + y, 0.0) }, justify: .End, style: clip, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => inside(mut v) }
+}
+
+priv fn draw_pictures(a: App, h: f32, mut v: ui.View<Msg>) {
+    let y0 = a.docs[a.tab].y
+    for i in 0..a.docs[a.tab].page.spots.len() {
+        let s = a.docs[a.tab].page.spots[i]
+        if s.y + s.h <= y0 || s.y >= y0 + h { continue }
+        if a.picture(s.src) is .Some(id) {
+            place(mut v, "picture", i, s.x, s.y - y0, s.h) { mut v =>
+                v.image("i", ui.Size { w: s.w, h: s.h }, id)
+                v.describe_image(s.name)
+            }
+        }
+    }
+}
+
+priv fn draw_copies(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
+    let y0 = a.docs[a.tab].y
+    for i in 0..a.docs[a.tab].page.codes.len() {
+        let c = a.docs[a.tab].page.codes[i]
+        if c.y + c.h <= y0 || c.y >= y0 + h { continue }
+        let done = a.copied_ms > 0 && a.copied == i
+        place(mut v, "copy", i, c.x + c.w - COPY_W - 4.0, a.copy_y(c), 28.0) { mut v =>
+            icon_button(l, mut v, "b", if done { "checkmark" } else { "doc.on.doc" }, if done { "Copied" } else { "Copy code" }, false, .CopyCode(i))
+        }
+    }
 }
 
 priv fn draw_numbers(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
@@ -474,7 +576,7 @@ priv fn draw_find(a: App, l: Look, mut v: ui.View<Msg>) {
                 v.text("n", text, s)
                 v.describe_live_polite()
                 v.space()
-                option(l, mut v, "mode", if a.replacing { "Hide replace" } else { "Replace" }, "Show or hide replace", false, .Find(3))
+                if !a.docs[a.tab].reads() { option(l, mut v, "mode", if a.replacing { "Hide replace" } else { "Replace" }, "Show or hide replace", false, .Find(3)) }
                 icon_button(l, mut v, "up", "chevron.up", "Previous match", false, .Run(.FindPrev))
                 icon_button(l, mut v, "down", "chevron.down", "Next match", false, .Run(.FindNext))
                 icon_button(l, mut v, "x", "xmark", "Close", false, .Key { key: .Escape, mods: ui.Mods {} })
@@ -566,7 +668,7 @@ priv fn answer(l: Look, mut v: ui.View<Msg>, key: str, text: str, main: bool, n:
 }
 
 pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    let inside = msg is .Down { .. } || msg is .Drag { .. } || msg is .Release
+    let inside = msg is .Down { .. } || msg is .Drag { .. } || msg is .Release || msg is .Hover(_)
     a.update(move msg)
     a.prepare()
     // Buttons take the keyboard when they are clicked. Give it back to the text.

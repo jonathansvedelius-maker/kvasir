@@ -264,3 +264,49 @@ test "the command for light or dark opens the list of themes" {
     a.run(.ToggleTheme)
     assert a.fx.len() == 1 && a.fx[0] is .Themes
 }
+
+test "every page colour can be read on its background" {
+    for t in own_themes() {
+        let k = t.inks()
+        for c in k.heads { assert contrast(c, t.look.bg) >= 4.5 }
+        assert contrast(k.bold, t.look.bg) >= 4.5 && contrast(k.slant, t.look.bg) >= 4.5 && contrast(k.code, t.look.row) >= 4.5
+        assert contrast(k.top, k.top_back) >= 4.5 && contrast(t.look.text, k.stripe) >= 4.5
+        assert contrast(t.look.text, k.hit) >= 4.5 && contrast(t.look.text, k.hit_now) >= 4.5
+    }
+}
+
+test "the northern lights stay with a copy of the theme but not in the guide for an AI" {
+    let t = own_themes()[2]
+    assert t.name == "Aurora" && t.sky
+    let back = parse_theme(t.to_json())
+    assert back is .Ok(b) && b.sky && b.look == t.look
+    assert !theme_guide(t).contains("northernLights")
+}
+
+test "the theme follows the system, and a choice is kept for that mode" {
+    provide { std.sys.MemFs } {
+        let a = App.new()
+        a.home = "/home"
+        a.load_settings()
+        for i in 0..a.themes.len() { if a.themes[i].name == "Aurora" { a.use_theme(i) } }
+        a.system_dark = true
+        a.run(.FollowSystem)
+        assert a.follow && a.night == "Aurora" && a.day == "Aurora Light" && a.is_dark()
+        a.system_dark = false
+        assert a.apply_system() && a.themes[a.theme].name == "Aurora Light" && !a.apply_system()
+        a.use_theme(3)
+        assert a.day == "Aquilora" && a.night == "Aurora"
+        a.run(.MarkdownPage)
+        a.keep_settings()
+        let b = App.new()
+        b.home = "/home"
+        b.system_dark = true
+        b.load_settings()
+        assert b.follow && !b.as_page && b.day == "Aquilora" && b.themes[b.theme].name == "Aurora"
+        b.system_dark = false
+        assert b.apply_system() && b.themes[b.theme].name == "Aquilora"
+        b.run(.FollowSystem)
+        b.system_dark = true
+        assert !b.apply_system() && b.themes[b.theme].name == "Aquilora"
+    }
+}

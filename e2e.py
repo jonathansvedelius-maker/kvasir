@@ -1,6 +1,8 @@
 """End-to-end check of the built program on Windows, with made-up files only.
 
-    python e2e.py path/to/kvasir.exe [folder for screenshots]
+    python e2e.py path/to/kvasir.exe [folder for screenshots] [app or page]
+
+The last argument runs only one half of the checks, so that both can run at the same time.
 
 Messages are posted to the test window alone. The windows open on a desktop of their own, which is
 never shown, so they do not disturb the person at the computer, whose keys do not reach them either.
@@ -134,6 +136,9 @@ def cpu(pid):
 CHAR, KEYDOWN, CLOSE = 0x102, 0x100, 0x10
 exe = os.path.abspath(sys.argv[1])
 out = sys.argv[2] if len(sys.argv) > 2 else None
+half = sys.argv[3] if len(sys.argv) > 3 else ""
+# The height of the first line of a page, from the top of the window.
+LINK = 82
 
 
 
@@ -177,10 +182,208 @@ def settings(path):
         return {}
 
 
+def picture(path, color, size=(300, 200)):
+    row = b"\0" + bytes(color) * size[0]
+    part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", *size, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(row * size[1])) + part(b"IEND", b""))
+
+
+def spot(h, x, y):
+    """A point on a page in pixels of the window: x from the left edge of the text, y from the top of the window."""
+    r = w.RECT()
+    u.GetClientRect(h, ctypes.byref(r))
+    scale = u.GetDpiForWindow(h) / 96
+    wide = r.right / scale
+    return round(((wide - min(wide - 56, 760)) / 2 + x) * scale), round(y * scale)
+
+
+def look(h, x, y):
+    """The colour at such a point."""
+    outer, at = w.RECT(), w.POINT(0, 0)
+    u.GetWindowRect(h, ctypes.byref(outer))
+    u.ClientToScreen(h, ctypes.byref(at))
+    px, py = spot(h, x, y)
+    return pixel(h, px + at.x - outer.left, py + at.y - outer.top)
+
+
+def click(h, x, y, down=0x201, held=1):
+    px, py = spot(h, x, y)
+    for msg, keys in [(0x200, 0), (down, held), (down + 1, 0)]:
+        u.PostMessageW(h, msg, keys, py << 16 | px)
+        time.sleep(0.05)
+    time.sleep(0.2)
+
+
+def command(h, name):
+    press(h, 0x70)
+    write_text(h, name)
+    press(h, 0x0D)
+
+
+def keep(h, name):
+    if out:
+        os.makedirs(out, exist_ok=True)
+        time.sleep(0.2)
+        shot(h, os.path.join(out, name + ".png"))
+
+
+def pages(d, config):
+    """Markdown as pages: pictures, links between files, searching, changes on disk and one window for all files."""
+    import _winapi, winreg
+    red, green, blue = "C81E28", "1EC828", "1428DC"
+    docs, far = os.path.join(d, "docs"), os.path.join(d, "far")
+    os.makedirs(docs), os.makedirs(far), os.makedirs(config, exist_ok=True)
+    picture(os.path.join(docs, "röd bild.png"), (200, 30, 40))
+    picture(os.path.join(far, "secret.png"), (30, 200, 40))
+    _winapi.CreateJunction(far, os.path.join(docs, "shortcut"))
+
+    def put(name, text):
+        with open(os.path.join(docs, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    put("one.md", "[Vidare till det andra dokumentet](two.md#m%C3%A5l)\n\n![Röd](r%C3%B6d%20bild.png)\n\nSlut.\n")
+    put("two.md", "# Två\n\n" + "Text.\n\n" * 80 + "## Mål\n\n![Röd](<röd bild.png>)\n\n" + "Mer.\n\n" * 80)
+    put("three.md", "[Genvägen](shortcut/secret.md)\n\n![Hemlig](shortcut/secret.png)\n\nSlut.\n")
+    put("shortcut/secret.md", "# Secret\n")
+    kept = os.path.join(config, "settings.json")
+    with open(kept, "w") as f:
+        f.write('{"theme": "Codex"}')
+    p = subprocess.Popen([exe, os.path.join(docs, "one.md")])
+    try:
+        h = window(p.pid)
+        until(lambda: title(h) == "one.md - Kvasir", "a Markdown file opens")
+        keep(h, "page-picture")
+        until(lambda: look(h, 100, 200) == red, "it opens as a page, with its picture")
+        click(h, 40, LINK)
+        until(lambda: title(h) == "two.md - Kvasir", "a link opens another file")
+        time.sleep(0.5)
+        keep(h, "page-heading")
+        until(lambda: look(h, 100, 230) == red, "it goes to the heading in the link")
+        command(h, "previous tab")
+        until(lambda: title(h) == "one.md - Kvasir", "the first file is still in its tab")
+        click(h, 40, LINK, 0x207, 0x10)
+        until(lambda: title(h) == "two.md - Kvasir", "the middle button follows a link too")
+
+        # A second start gives its files to the window that is open, also with a path from its own folder.
+        q = subprocess.Popen([exe, "three.md"], cwd=docs)
+        until(lambda: q.poll() is not None, "a second start ends by itself")
+        assert q.returncode == 0, q.returncode
+        until(lambda: title(h) == "three.md - Kvasir", "its file opens in the first window")
+        time.sleep(0.8)
+        keep(h, "page-shortcut")
+        seen = {look(h, 100, y) for y in range(90, 300, 15)}
+        assert green not in seen, "FAIL: a picture was read through a link to another folder"
+        print("ok   a picture behind a link to another folder is not read")
+        click(h, 30, LINK)
+        time.sleep(0.4)
+        assert title(h) == "three.md - Kvasir", "FAIL: %s was opened through a link to another folder" % ascii(title(h))
+        print("ok   a file behind a link to another folder is not opened")
+        # Another settings folder is another Kvasir.
+        q = subprocess.Popen([exe, os.path.join(docs, "two.md")], env=dict(os.environ, KVASIR_CONFIG=os.path.join(d, "other")))
+        try:
+            other = window(q.pid)
+            until(lambda: title(other) == "two.md - Kvasir", "a start with other settings gets its own window")
+            assert title(h) == "three.md - Kvasir", title(h)
+        finally:
+            q.kill(), q.wait()
+
+        # Searching stays on the page and goes to the hit.
+        command(h, "previous tab")
+        until(lambda: title(h) == "two.md - Kvasir", "back to the long page")
+        press(h, 0x24)
+        time.sleep(0.5)
+        reds = lambda: any(look(h, 100, y) == red for y in range(100, 700, 40))
+        assert not reds(), "FAIL: Home did not go to the top of the page"
+        command(h, "find")
+        write_text(h, "mål")
+        until(reds, "searching goes to the hit on the page")
+        keep(h, "page-find")
+        press(h, 0x1B)
+        write_text(h, "x")
+        assert title(h) == "two.md - Kvasir", "FAIL: searching left the page"
+        print("ok   the page is still there after the search")
+
+        # Another program writes the file. The page changes and stays a page.
+        command(h, "previous tab")
+        until(lambda: title(h) == "one.md - Kvasir", "back to the first page")
+        picture(os.path.join(docs, "blå.png"), (20, 40, 220))
+        put("one.md", "Ny första rad.\n\n![Blå](blå.png)\n")
+        until(lambda: look(h, 100, 200) == blue, "a change on disk shows on the page")
+        keep(h, "page-reloaded")
+        press(h, 0x1B)
+        write_text(h, "x")
+        until(lambda: title(h).startswith("•"), "Escape goes to the text")
+    finally:
+        p.kill(), p.wait()
+    # Several files opened at the same moment, the way File Explorer does it, share one window.
+    ps = [subprocess.Popen([exe, os.path.join(docs, n)]) for n in ("one.md", "two.md", "three.md")]
+    try:
+        until(lambda: sum(x.poll() is None for x in ps) == 1, "three starts at the same time become one window")
+        assert all(x.returncode == 0 for x in ps if x.poll() is not None)
+        h = window(next(x.pid for x in ps if x.poll() is None))
+        names = set()
+        for _ in range(3):
+            time.sleep(0.3)
+            names.add(title(h))
+            command(h, "previous tab")
+        assert names == {"one.md - Kvasir", "two.md - Kvasir", "three.md - Kvasir"}, names
+        print("ok   all three files are in it")
+        # More files than a window takes at once. None of them may be lost.
+        many = ["many%d.txt" % i for i in range(70)]
+        for n in many:
+            put(n, n)
+        q = subprocess.Popen([exe] + many, cwd=docs)
+        ps.append(q)
+        other = window(q.pid)
+        until(lambda: title(other) == "many69.txt - Kvasir", "too many files for the open window get a window of their own")
+        assert "many" not in title(h), title(h)
+        command(other, "next tab")
+        until(lambda: title(other) == "many0.txt - Kvasir", "and all of them are in it")
+    finally:
+        for x in ps:
+            x.kill(), x.wait()
+    # The theme follows Windows. The test only reads that setting.
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            dark = winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        dark = False
+    with open(kept, "w") as f:
+        f.write('{"theme": "Claude", "followSystem": true, "lightTheme": "Aquilora", "darkTheme": "Codex"}')
+    p = subprocess.Popen([exe])
+    try:
+        h = window(p.pid)
+        until(lambda: middle(h) == ("181818" if dark else "FFFFFF"), "the theme follows Windows, which is %s" % ("dark" if dark else "light"))
+    finally:
+        p.kill(), p.wait()
+    # The northern lights.
+    for theme in ["Aurora", "Aurora Light"]:
+        with open(kept, "w") as f:
+            f.write('{"theme": "%s"}' % theme)
+        p = subprocess.Popen([exe, os.path.join(docs, "two.md")])
+        try:
+            h = window(p.pid)
+            until(lambda: title(h) == "two.md - Kvasir", "a page in %s opens" % theme)
+            until(lambda: len({look(h, x, 300) for x in (-150, -60, 850)}) > 1, "the northern lights are behind it")
+            keep(h, "page-" + theme.lower().replace(" ", "-"))
+            a = cpu(p.pid)
+            time.sleep(3)
+            print("     they cost %.1f %% of one core" % ((cpu(p.pid) - a) / 3 * 100))
+        finally:
+            p.kill(), p.wait()
+    os.remove(kept)
+
+
 with tempfile.TemporaryDirectory() as d:
     # The test has its own settings folder and never touches the user's.
     config = os.path.join(d, "config")
     os.environ["KVASIR_CONFIG"] = config
+    if half != "app":
+        pages(d, config)
+    if half == "page":
+        print("PASS")
+        sys.exit()
     name = os.path.join(d, ".env")
     before = "\ufeff# demo\r\nPORT=3000\r\nNAME=\"Å ä ö\"\r\n\r\nLAST=1".encode("utf-8")
     open(name, "wb").write(before)
@@ -215,7 +418,7 @@ with tempfile.TemporaryDirectory() as d:
         print("ok   only the typed bytes changed; BOM, CRLF and å ä ö are kept")
     finally:
         if p.poll() is None:
-            p.kill()
+            p.kill(), p.wait()
 
     big = os.path.join(d, "big.ts")
     with open(big, "w", newline="\n") as f:
@@ -242,7 +445,7 @@ with tempfile.TemporaryDirectory() as d:
         print("     CPU since start: %.0f ms" % (cpu(p.pid) * 1000))
         print("     100 keys cost %.0f ms of CPU each" % ((cpu(p.pid) - a) * 10))
     finally:
-        p.kill()
+        p.kill(), p.wait()
     # A file dropped on the window opens in a tab. The name has letters outside ASCII on purpose.
     late = os.path.join(d, "släpp.json")
     with open(late, "w") as f:
@@ -261,7 +464,7 @@ with tempfile.TemporaryDirectory() as d:
         u.PostMessageW(h, 0x233, mem, 0)
         until(lambda: title(h) == "släpp.json - Kvasir", "a file dropped on the window opens")
     finally:
-        p.kill()
+        p.kill(), p.wait()
     # Scrolling: down with some sideways movement in it, then far to the right, where the text must stay in view.
     tall = os.path.join(d, "tall.ts")
     with open(tall, "w", newline="\n") as f:
@@ -304,7 +507,7 @@ with tempfile.TemporaryDirectory() as d:
         print("ok   the wheel scrolls down although it also moves sideways")
     finally:
         if p.poll() is None:
-            p.kill()
+            p.kill(), p.wait()
     # Typing before the app is ready. The window takes the keys as soon as it exists.
     early = os.path.join(d, "early.txt")
     with open(early, "w") as f:
@@ -317,7 +520,7 @@ with tempfile.TemporaryDirectory() as d:
                 u.PostMessageW(h, CHAR, ord(c), 1)
             until(lambda: title(h) == "• early.txt - Kvasir", "what is typed during the start is kept")
         finally:
-            p.kill()
+            p.kill(), p.wait()
     # Several files at once, the last one new. They are read while the window is being made.
     p = subprocess.Popen([exe, late, big, os.path.join(d, "new.ts")])
     try:
@@ -329,7 +532,7 @@ with tempfile.TemporaryDirectory() as d:
         press(h, 0x0D)
         until(lambda: title(h) == "big.ts - Kvasir", "the files are in the same order as on the command line")
     finally:
-        p.kill()
+        p.kill(), p.wait()
     # Markdown as a page, and back to the text.
     note = os.path.join(d, "note.md")
     sample = """# Kvasir på svenska
@@ -369,11 +572,11 @@ Slut.
     os.makedirs(config, exist_ok=True)
     for theme in ["Aurora", "Aquilora"]:
         with open(os.path.join(config, "settings.json"), "w") as f:
-            f.write('{"theme": "%s"}' % theme)
+            f.write('{"theme": "%s", "markdownAsPage": false}' % theme)
         p = subprocess.Popen([exe, note])
         try:
             h = window(p.pid)
-            until(lambda: title(h) == "note.md - Kvasir", "a Markdown file opens as text")
+            until(lambda: title(h) == "note.md - Kvasir", "a Markdown file opens as text when pages are turned off")
             time.sleep(0.3)
             if out:
                 shot(h, os.path.join(out, "md-text-%s.png" % theme.lower()))
@@ -403,7 +606,7 @@ Slut.
             write_text(h, "x")
             until(lambda: title(h).startswith("•"), "Escape goes back to the text, which can be edited")
         finally:
-            p.kill()
+            p.kill(), p.wait()
     os.remove(os.path.join(config, "settings.json"))
     # Themes and settings.
     themes = os.path.join(config, "themes")
@@ -433,7 +636,7 @@ Slut.
         write_text(h, "kvasir light")
         press(h, 0x0D)
         until(lambda: middle(h) == "FCFAF8", "a theme from the list is used")
-        for name, color in [("Aurora", "131A2B"), ("Aquilora", "FFFFFF"), ("Claude", "262624"), ("Codex", "181818"), ("Kvasir Light", "FCFAF8")]:
+        for name, color in [("Aurora", "131A2B"), ("Aquilora", "FFFFFF"), ("Aurora Light", "EBEFF5"), ("Claude", "262624"), ("Codex", "181818"), ("Kvasir Light", "FCFAF8")]:
             press(h, 0x70)
             write_text(h, "change theme")
             press(h, 0x0D)
@@ -455,7 +658,7 @@ Slut.
         press(h, 0x0D)
         until(lambda: settings(kept).get("font") == "Courier New", "a font from the list is used and kept")
     finally:
-        p.kill()
+        p.kill(), p.wait()
     if os.environ.get("CI"):
         # Only on a build machine, because this replaces what is on the clipboard.
         subprocess.run("clip", input="Here you are:\n" + theme("#0A2A1A").replace("Test", "From AI"), text=True, check=True)
@@ -469,5 +672,5 @@ Slut.
             until(lambda: middle(h) == "0A2A1A", "a theme is added from the clipboard")
             assert os.path.exists(os.path.join(themes, "from-ai.json"))
         finally:
-            p.kill()
+            p.kill(), p.wait()
 print("PASS")

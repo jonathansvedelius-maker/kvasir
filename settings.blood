@@ -56,7 +56,7 @@ pub fn App.load_themes(mut a: App) needs { std.sys.Fs } {
                 for i in own..a.themes.len() {
                     if a.themes[i].file == path {
                         let old = a.themes[i]
-                        all.push(Theme { name: old.name.clone(), dark: old.dark, look: old.look.clone(), file: path.clone() })
+                        all.push(Theme { name: old.name.clone(), dark: old.dark, look: old.look.clone(), sky: old.sky, file: path.clone() })
                     }
                 }
             }
@@ -80,9 +80,13 @@ priv fn App.find_theme(mut a: App, name: str, file: str) -> bool {
 
 /// What the settings file holds.
 @derive(Eq)
-pub struct Kept { theme: str = "Kvasir Dark", face: str = "", font: f32 = FONT_SIZE, map: bool = true }
+pub struct Kept { theme: str = "Kvasir Dark", face: str = "", font: f32 = FONT_SIZE, map: bool = true, as_page: bool = true, follow: bool = false, day: str = DAY, night: str = NIGHT }
 
-priv fn App.values(a: App) -> Kept { Kept { theme: a.themes[a.theme].name.clone(), face: a.face.clone(), font: a.font, map: a.map } }
+/// The themes for light and dark when nothing else has been chosen.
+pub const DAY: str = "Kvasir Light"
+pub const NIGHT: str = "Kvasir Dark"
+
+priv fn App.values(a: App) -> Kept { Kept { theme: a.themes[a.theme].name.clone(), face: a.face.clone(), font: a.font, map: a.map, as_page: a.as_page, follow: a.follow, day: a.day.clone(), night: a.night.clone() } }
 
 /// Reads the settings file. Without one, everything has its standard value.
 pub fn App.load_settings(mut a: App) needs { std.sys.Fs } {
@@ -112,10 +116,18 @@ pub fn App.load_settings(mut a: App) needs { std.sys.Fs } {
         let face = c.str_or("font", "")?
         let size = c.f64_or("fontSize", FONT_SIZE.to_f64())?
         let map = c.bool_or("minimap", true)?
+        let as_page = c.bool_or("markdownAsPage", true)?
+        let follow = c.bool_or("followSystem", false)?
+        let day = c.str_or("lightTheme", DAY)?
+        let night = c.str_or("darkTheme", NIGHT)?
         theme = move name
         a.face = face.trim().clone()
         a.font = std.num.max<f32>(std.num.min<f32>(size.to_f32(), 40.0), 8.0)
         a.map = map
+        a.as_page = as_page
+        a.follow = follow
+        a.day = move day
+        a.night = move night
         ""
     } catch {
         std.json.Bad { at, expected, .. } => "settings.json has an error. ${line_of(raw, at)}: expected $expected"
@@ -135,6 +147,7 @@ pub fn App.load_settings(mut a: App) needs { std.sys.Fs } {
         a.theme = 0
         a.say("There is no theme called $theme", true)
     }
+    let _ = a.apply_system()
     a.theme_stamp = if a.themes[a.theme].file.is_empty() { no_stamp() } else { stamp(a.themes[a.theme].file).unwrap_or(no_stamp()) }
     a.kept = a.values()
 }
@@ -151,6 +164,10 @@ priv fn App.merge_settings(mut a: App) needs { std.sys.Fs } {
     if mine.face != old.face { a.face = mine.face.clone() }
     if mine.font != old.font { a.font = mine.font }
     if mine.map != old.map { a.map = mine.map }
+    if mine.as_page != old.as_page { a.as_page = mine.as_page }
+    if mine.follow != old.follow { a.follow = mine.follow }
+    if mine.day != old.day { a.day = mine.day.clone() }
+    if mine.night != old.night { a.night = mine.night.clone() }
 }
 
 /// Writes the settings when something in them has changed.
@@ -162,7 +179,7 @@ pub fn App.keep_settings(mut a: App) needs { std.sys.Fs } {
         a.say("settings.json has an error, so the change is not saved", true)
         return
     }
-    let text = "{\n  \"theme\": ${std.json.encode(a.themes[a.theme].name)},\n  \"font\": ${std.json.encode(a.face)},\n  \"fontSize\": ${a.font},\n  \"minimap\": ${a.map}\n}\n"
+    let text = "{\n  \"theme\": ${std.json.encode(a.themes[a.theme].name)},\n  \"font\": ${std.json.encode(a.face)},\n  \"fontSize\": ${a.font},\n  \"minimap\": ${a.map},\n  \"markdownAsPage\": ${a.as_page},\n  \"followSystem\": ${a.follow},\n  \"lightTheme\": ${std.json.encode(a.day)},\n  \"darkTheme\": ${std.json.encode(a.night)}\n}\n"
     let _ = (try std.sys.Fs.make_dir_all(a.home)).ok()
     let failed = save_text(a.settings_path(), text)
     if !failed.is_empty() { a.say(failed, true) } else { a.kept = a.values() }
@@ -272,7 +289,7 @@ pub fn App.add_theme(mut a: App, text: str) needs { std.sys.Fs } {
 /// Opens the file of the theme in use. The app's own themes are copied first.
 pub fn App.edit_theme(mut a: App) needs { std.sys.Fs } {
     if a.themes[a.theme].file.is_empty() {
-        let t = Theme { name: "My theme", dark: a.themes[a.theme].dark, look: a.themes[a.theme].look.clone() }
+        let t = Theme { name: "My theme", dark: a.themes[a.theme].dark, look: a.themes[a.theme].look.clone(), sky: a.themes[a.theme].sky }
         if !a.save_theme(move t) { return }
     }
     a.open(a.themes[a.theme].file.clone())

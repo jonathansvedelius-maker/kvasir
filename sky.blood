@@ -1,0 +1,148 @@
+/// The northern lights behind Markdown pages in the Aurora themes, and the calm column under the text.
+namespace kvasir
+
+/// The picture is small and is drawn as large as the page. Everything in it is soft, so that does not show.
+pub const SKY_W: u64 = 160
+pub const SKY_H: u64 = 100
+/// The scene is made for this size, and covers the page without being stretched.
+priv const SCENE_W: f32 = 1600.0
+priv const SCENE_H: f32 = 1000.0
+/// The scene is worked out in squares of this size, with room outside for lights that shine in from there.
+priv const SQUARE: f32 = 25.0
+priv const EDGE: u64 = 12
+priv const COLS: u64 = 88
+priv const ROWS: u64 = 64
+priv const SOFT: f32 = 90.0
+
+/// Second, size, background and mode that the lights were drawn for.
+@derive(Copy, Eq)
+pub struct SkyFor { sec: u64 = 0, w: f32 = 0.0, h: f32 = 0.0, paper: u32 = 0, dark: bool = false }
+
+/// Red, green or blue of a colour, from 0 to 255.
+priv fn part_of(c: u32, k: u64) -> f32 { ((c >> (16 - k * 8).to_u32()) & 255).to_f32() }
+
+/// One light: where it is, how large, how far it drifts, how it grows and how many seconds it takes.
+@derive(Copy)
+priv struct Glow { x: f32, y: f32, rx: f32, ry: f32, dx: f32, dy: f32, from: f32, to: f32, secs: f32, dark: u32, dark_part: f32, light: u32, light_part: f32 }
+
+priv fn glow(i: u64) -> Glow {
+    match i {
+        0 => Glow { x: 240.0, y: 120.0, rx: 420.0, ry: 200.0, dx: 260.0, dy: 60.0, from: 1.0, to: 1.2, secs: 46.0, dark: 0x1D8F7C, dark_part: 0.35, light: 0x6FCAB8, light_part: 0.55 }
+        1 => Glow { x: 1400.0, y: 150.0, rx: 380.0, ry: 210.0, dx: -240.0, dy: 70.0, from: 1.1, to: 0.9, secs: 58.0, dark: 0x319670, dark_part: 0.35, light: 0x94CF9F, light_part: 0.5 }
+        2 => Glow { x: 1440.0, y: 420.0, rx: 300.0, ry: 150.0, dx: 120.0, dy: -90.0, from: 0.95, to: 1.15, secs: 52.0, dark: 0x5B3FA0, dark_part: 0.38, light: 0xA487E4, light_part: 0.5 }
+        _ => Glow { x: 160.0, y: 400.0, rx: 280.0, ry: 150.0, dx: -140.0, dy: -60.0, from: 1.0, to: 1.1, secs: 64.0, dark: 0x9A3F86, dark_part: 0.33, light: 0xDF86C6, light_part: 0.45 }
+    }
+}
+
+/// How far a light has come, from 0 to 1 and back again. It starts and stops slowly.
+priv fn drift(secs: f32, one_way: f32) -> f32 {
+    let t = std.f32.rem_euclid(secs / one_way, 2.0)
+    if t > 1.0 { t = 2.0 - t }
+    if t < 0.5 { 2.0 * t * t } else { 1.0 - 2.0 * (1.0 - t) * (1.0 - t) }
+}
+
+/// Spreads `from` along one direction. `step` is the distance to the next square that way.
+priv fn blur(from: Vec<f32>, step: u64, mut out: Vec<f32>) {
+    let weights: Vec<f32> = []
+    let sum: f32 = 0.0
+    let reach: u64 = 9
+    for i in 0..reach + 1 {
+        let d = i.to_f32() * SQUARE / SOFT
+        let w = std.f32.exp(-0.5 * d * d)
+        weights.push(w)
+        sum += if i == 0 { w } else { w * 2.0 }
+    }
+    for y in 0..ROWS { for x in 0..COLS {
+        let at = y * COLS + x
+        let here = if step == 1 { x } else { y }
+        let most = if step == 1 { COLS } else { ROWS }
+        let v = from[at] * weights[0]
+        for i in 1..reach + 1 {
+            if here >= i { v += from[at - i * step] * weights[i] }
+            if here + i < most { v += from[at + i * step] * weights[i] }
+        }
+        out[at] = v / sum
+    } }
+}
+
+/// The scene after `secs` seconds as red, green and blue for every square.
+priv fn scene(dark: bool, back: u32, secs: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for _i in 0..COLS * ROWS { for k in 0..3u64 { out.push(part_of(back, k)) } }
+    let mask: Vec<f32> = []
+    for _i in 0..COLS * ROWS { mask.push(0.0) }
+    let half = mask.clone()
+    for g in 0..4u64 {
+        let one = glow(g)
+        let t = drift(secs, one.secs)
+        let size = one.from + (one.to - one.from) * t
+        let cx = one.x + one.dx * t
+        let cy = one.y + one.dy * t
+        for y in 0..ROWS { for x in 0..COLS {
+            let px = (x.to_f32() - EDGE.to_f32() + 0.5) * SQUARE - cx
+            let py = (y.to_f32() - EDGE.to_f32() + 0.5) * SQUARE - cy
+            let d = std.f32.hypot(px / (one.rx * size), py / (one.ry * size))
+            // Squares on the edge are partly covered, so that the light moves evenly.
+            mask[y * COLS + x] = std.f32.clamp((1.0 - d) * one.ry * size / SQUARE + 0.5, 0.0, 1.0)
+        } }
+        blur(mask, 1, mut half)
+        blur(half, COLS, mut mask)
+        let color = if dark { one.dark } else { one.light }
+        let most = if dark { one.dark_part } else { one.light_part }
+        for i in 0..COLS * ROWS {
+            let a = mask[i] * most
+            for k in 0..3u64 { out[i * 3 + k] += (part_of(color, k) - out[i * 3 + k]) * a }
+        }
+    }
+    out
+}
+
+/// The picture for a page that is `w` by `h`, as red, green, blue and alpha. `paper` is the background of
+/// the theme, which covers most of the light under the text column.
+pub fn sky_pixels(dark: bool, paper: u32, secs: f32, w: f32, h: f32) -> Vec<u8> {
+    let far = scene(dark, if dark { paper } else { 0xDCE2EB }, secs)
+    let scale = std.num.max<f32>(w / SCENE_W, h / SCENE_H)
+    let pane: f32 = if dark { 0.3 } else { 0.12 }
+    let card: f32 = if dark { 0.84 } else { 0.86 }
+    let half = std.num.min<f32>(w - 56.0, PAGE_W) * 0.5 + 38.0
+    let out: Vec<u8> = []
+    for y in 0..SKY_H { for x in 0..SKY_W {
+        let px = (x.to_f32() + 0.5) / SKY_W.to_f32() * w - w * 0.5
+        let py = (y.to_f32() + 0.5) / SKY_H.to_f32() * h - h * 0.5
+        let sx = (px / scale + SCENE_W * 0.5) / SQUARE + EDGE.to_f32() - 0.5
+        let sy = (py / scale + SCENE_H * 0.5) / SQUARE + EDGE.to_f32() - 0.5
+        let ix = std.f32.clamp(sx, 0.0, (COLS - 2).to_f32()).to_u64()
+        let iy = std.f32.clamp(sy, 0.0, (ROWS - 2).to_f32()).to_u64()
+        let fx = std.f32.clamp(sx - ix.to_f32(), 0.0, 1.0)
+        let fy = std.f32.clamp(sy - iy.to_f32(), 0.0, 1.0)
+        let over = pane + (card - pane) * std.f32.clamp((half + 14.0 - px.abs()) / 28.0, 0.0, 1.0)
+        for k in 0..3u64 {
+            let at = (iy * COLS + ix) * 3 + k
+            let below = at + COLS * 3
+            let top = far[at] + (far[at + 3] - far[at]) * fx
+            let low = far[below] + (far[below + 3] - far[below]) * fx
+            let c = top + (low - top) * fy
+            let p = part_of(paper, k)
+            out.push(std.f32.clamp(std.f32.round(c + (p - c) * over), 0.0, 255.0).to_u8())
+        }
+        out.push(255)
+    } }
+    out
+}
+
+/// True when the northern lights are on screen.
+pub fn App.has_sky(a: App) -> bool { a.themes[a.theme_now()].sky && a.docs[a.tab].reads() }
+
+/// Draws the lights again when a second has passed or the page has another size or colour.
+/// `still` keeps them where they are. Returns true when there is a new picture.
+pub fn App.light_sky(mut a: App, mut sh: ui.Window, ms: u64, still: bool) -> bool needs { ui.WindowHost } {
+    if !a.has_sky() { return false }
+    if !still { a.sky_ms += ms }
+    let paper = a.look().bg
+    let now = SkyFor { sec: a.sky_ms / 1000, w: a.w, h: a.edit_h(), paper, dark: a.is_dark() }
+    if a.sky is .Some(_) && now == a.sky_for { return false }
+    a.sky_for = now
+    let pixels = sky_pixels(a.is_dark(), paper, (a.sky_ms / 1000).to_f32(), a.w, a.edit_h())
+    a.sky = .Some(if a.sky is .Some(id) { sh.replace_image(id, pixels, SKY_W, SKY_H) } else { sh.upload_image(pixels, SKY_W, SKY_H) })
+    true
+}

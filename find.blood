@@ -38,7 +38,7 @@ priv fn compile(q: Query) -> Option<regex.Matcher> {
     (try regex.Matcher.compile(pattern, regex.CompileOptions { word: q.word })).ok()
 }
 
-priv fn next_char(s: [u8], at: u64) -> u64 {
+pub fn next_char(s: [u8], at: u64) -> u64 {
     let i = at + 1
     while i < s.len() && s[i] >= 128 && s[i] < 192 { i += 1 }
     i

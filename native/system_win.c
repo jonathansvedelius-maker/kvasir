@@ -1,4 +1,5 @@
-// What Blood 0.0.25 has no call for on Windows: dropped files, the list of fonts and default apps.
+// What Blood 0.0.25 has no call for on Windows: dropped files, files from a second start of the app,
+// the list of fonts, default apps and how Windows is set.
 #include <windows.h>
 #include <shellapi.h>
 #include <stdint.h>
@@ -30,9 +31,127 @@ static LRESULT CALLBACK on_message(int code, WPARAM wp, LPARAM lp) {
     return CallNextHookEx(NULL, code, wp, lp);
 }
 
+// ---- One window for all files
+
+#define HAND_OVER 0x4B564152u
+#define MAX_HANDED (MAX_PATH_UNITS * 4)
+
+static wchar_t g_scope[64];
+static HWND g_window;
+static WNDPROC g_before;
+
+// A window takes files only from a start with the same settings folder.
+static void set_scope(const uint8_t *home, size_t n) {
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ home[i]) * 1099511628211ull;
+    wsprintfW(g_scope, L"Kvasir.%08x%08x", (unsigned)(h >> 32), (unsigned)h);
+}
+
+static LRESULT CALLBACK on_window(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_COPYDATA) {
+        const COPYDATASTRUCT *c = (const COPYDATASTRUCT *)lp;
+        if (c && c->dwData == HAND_OVER) {
+            if (!c->lpData || c->cbData == 0 || c->cbData > MAX_HANDED * sizeof(wchar_t) || c->cbData % sizeof(wchar_t)) return 0;
+            const wchar_t *s = (const wchar_t *)c->lpData;
+            size_t n = c->cbData / sizeof(wchar_t), from = 0;
+            unsigned before = g_count;
+            // All files or none. After a no, the other start opens them in a window of its own.
+            int ok = s[n - 1] == 0;
+            for (size_t i = 0; ok && i < n; i++) {
+                if (s[i] != 0) continue;
+                size_t len = i - from;
+                wchar_t *copy = NULL;
+                if (len > 0 && len < MAX_PATH_UNITS && g_count < MAX_WAITING) copy = HeapAlloc(GetProcessHeap(), 0, (len + 1) * sizeof(wchar_t));
+                if (copy) {
+                    memcpy(copy, s + from, (len + 1) * sizeof(wchar_t));
+                    g_files[g_count++] = copy;
+                } else ok = 0;
+                from = i + 1;
+            }
+            if (!ok) {
+                while (g_count > before) HeapFree(GetProcessHeap(), 0, g_files[--g_count]);
+                return 0;
+            }
+            if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            return 1;
+        }
+    }
+    return CallWindowProcW(g_before, hwnd, msg, wp, lp);
+}
+
+static BOOL CALLBACK find_open(HWND hwnd, LPARAM found) {
+    if (!GetPropW(hwnd, g_scope)) return TRUE;
+    *(HWND *)found = hwnd;
+    return FALSE;
+}
+
+// Gives the files to an open window and returns 1 when it took them. The first start holds a mutex until it
+// ends, so that several files opened at the same time wait for its window instead of making one each.
+uint64_t kvasir_hand_over(const uint8_t *home, size_t home_n, const uint8_t *files, size_t files_n) {
+    set_scope(home, home_n);
+    int first = CreateMutexW(NULL, FALSE, g_scope) != NULL && GetLastError() != ERROR_ALREADY_EXISTS;
+    if (first || files_n == 0 || files_n > MAX_HANDED) return 0;
+    HWND to = NULL;
+    for (int i = 0; i < 60 && !to; i++) {
+        EnumWindows(find_open, (LPARAM)&to);
+        if (!to) Sleep(50);
+    }
+    if (!to) return 0;
+    wchar_t *all = HeapAlloc(GetProcessHeap(), 0, MAX_HANDED * sizeof(wchar_t));
+    char *line = HeapAlloc(GetProcessHeap(), 0, files_n + 1);
+    wchar_t *wide = HeapAlloc(GetProcessHeap(), 0, MAX_PATH_UNITS * sizeof(wchar_t));
+    size_t used = 0, from = 0;
+    int ok = all && line && wide;
+    // The other window has its own working folder, so every path is made whole here.
+    for (size_t i = 0; ok && i <= files_n; i++) {
+        if (i < files_n && files[i] != '\n') continue;
+        size_t len = i - from;
+        if (len > 0) {
+            memcpy(line, files + from, len);
+            line[len] = 0;
+            int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line, -1, wide, MAX_PATH_UNITS);
+            DWORD room = (DWORD)(MAX_HANDED - used);
+            DWORD got = n > 1 ? GetFullPathNameW(wide, room, all + used, NULL) : 0;
+            if (got == 0 || got >= room) ok = 0;
+            else used += got + 1;
+        }
+        from = i + 1;
+    }
+    DWORD_PTR taken = 0;
+    if (ok && used > 0) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(to, &pid);
+        // This start has the right to come to the front, and passes it on.
+        AllowSetForegroundWindow(pid);
+        COPYDATASTRUCT c = { HAND_OVER, (DWORD)(used * sizeof(wchar_t)), all };
+        if (!SendMessageTimeoutW(to, WM_COPYDATA, 0, (LPARAM)&c, SMTO_ABORTIFHUNG, 3000, &taken)) taken = 0;
+    }
+    if (all) HeapFree(GetProcessHeap(), 0, all);
+    if (line) HeapFree(GetProcessHeap(), 0, line);
+    if (wide) HeapFree(GetProcessHeap(), 0, wide);
+    return taken == 1;
+}
+
+// How Windows is set: 1 for dark apps, 2 for no animations, and 4 when the window is minimised.
+uint64_t kvasir_system(void) {
+    uint64_t flags = 0;
+    DWORD light = 1, size = sizeof(light);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size) == ERROR_SUCCESS && light == 0) flags |= 1;
+    BOOL moves = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &moves, 0) && !moves) flags |= 2;
+    if (g_window && IsIconic(g_window)) flags |= 4;
+    return flags;
+}
+
 static BOOL CALLBACK accept_files(HWND hwnd, LPARAM found) {
     if (IsWindowVisible(hwnd)) {
         DragAcceptFiles(hwnd, TRUE);
+        if (!g_window) {
+            g_window = hwnd;
+            g_before = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)on_window);
+            if (g_before && g_scope[0]) SetPropW(hwnd, g_scope, (HANDLE)1);
+        }
         *(uint64_t *)found = 1;
     }
     return TRUE;

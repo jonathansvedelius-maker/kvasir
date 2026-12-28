@@ -1,4 +1,4 @@
-// What Blood 0.0.25 has no call for on a Mac: the list of fonts, default apps, and the files that macOS asks
+// What Blood 0.0.25 has no call for on a Mac: the list of fonts, default apps, how macOS is set, and the files that macOS asks
 // the app to open: from Finder, "Open With", the Dock icon or `open -a`.
 // Blood's window code has no hook for this, so the method is added to its application delegate.
 #import <Cocoa/Cocoa.h>
@@ -96,5 +96,22 @@ uint64_t kvasir_make_default(uint64_t start) {
         [types addObject:UTTypeData];
         set_default(types.array, 0, 0);
         return 0;
+    }
+}
+
+// macOS sends files to the app that is already open, so there is nothing to hand over.
+uint64_t kvasir_hand_over(const uint8_t *home, size_t home_n, const uint8_t *files, size_t files_n) {
+    (void)home, (void)home_n, (void)files, (void)files_n;
+    return 0;
+}
+
+// How macOS is set: 1 for dark mode, 2 for reduced motion, and 4 when no window can be seen.
+uint64_t kvasir_system(void) {
+    @autoreleasepool {
+        uint64_t flags = 0;
+        if ([[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"]) flags |= 1;
+        if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) flags |= 2;
+        if (NSApp && NSApp.windows.count > 0 && !(NSApp.occlusionState & NSApplicationOcclusionStateVisible)) flags |= 4;
+        return flags;
     }
 }
