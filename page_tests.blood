@@ -271,6 +271,22 @@ test "text can be found across its looks, and the hits can be stepped through" {
     assert a.panel is .None && a.docs[0].reads() && a.hits.is_empty() && !a.docs[0].dirty()
 }
 
+test "a row that starts above the window is still seen" {
+    let a = page_of("First\n\n${"word ".repeat(400)}\n\n| a | b |\n|---|---|\n| ${"long ".repeat(300)} | ${"cell ".repeat(300)} |\n\nLast\n")
+    // Row 1 is the long paragraph, 2 and 3 the head of the table, 4 and 5 the long cells, and 6 the end.
+    assert a.docs[0].page.first_seen(0.0) == 0
+    let ends: Vec<f32> = []
+    for row in [1u64, 5u64] {
+        let low: f32 = 0.0
+        for p in a.docs[0].page.pieces { if p.row == row { low = p.y } }
+        ends.push(low)
+    }
+    // Scrolled to the last line of the paragraph, and then of the cells.
+    assert a.docs[0].page.first_row(ends[0]) == 2
+    assert a.docs[0].page.first_seen(ends[0]) == 1
+    assert a.docs[0].page.first_seen(ends[1]) == 4
+}
+
 test "text on the page is selected with the mouse and copied without its marks" {
     let a = page_of("# Head\n\nSome **bold** text\n\n- one\n- two\n\n| a | b |\n|---|---|\n| c | d |\n")
     a.run(.Copy)

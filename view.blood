@@ -177,11 +177,13 @@ priv fn draw_page(a: App, l: Look, h: f32, mut v: ui.View<Msg>) {
     }
     let (from, to) = a.sel()
     if !a.query.text.is_empty() {
+        let first = a.docs[a.tab].page.first_seen(y0)
+        let last = a.docs[a.tab].page.first_row(y0 + h)
         for hit in a.hits {
             let lo = Pos { line: hit.line, col: hit.lo }
             let hi = Pos { line: hit.line, col: hit.hi }
-            if hit.line < a.docs[a.tab].page.first_row(y0) { continue }
-            if hit.line > a.docs[a.tab].page.first_row(y0 + h) { break }
+            if hit.line < first { continue }
+            if hit.line > last { break }
             let chosen = lo == from && hi == to
             for b in a.docs[a.tab].page.bands(lo, hi, y0, y0 + h) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.0 - 1.0, b.1 - y0 + b.3 * 0.1, b.2 + 2.0, b.3 * 0.8), fill: rgb(if chosen { k.hit_now } else { k.hit }), radius: 3.0 }) }
         }

@@ -1226,6 +1226,15 @@ pub fn Page.first_row(p: Page, y: f32) -> u64 {
     lo
 }
 
+/// The first row that can be seen from a height on the page. A long paragraph that starts higher up counts,
+/// and so do all cells next to each other in a table.
+pub fn Page.first_seen(p: Page, y: f32) -> u64 {
+    let k = p.first_row(y)
+    if k > 0 { k -= 1 }
+    while k > 0 && p.gaps[k] is .Tab { k -= 1 }
+    k
+}
+
 /// The place in the text that is closest to a point on the page.
 pub fn Page.at(p: Page, x: f32, y: f32) -> Pos {
     let best: u64 = NO_ROW

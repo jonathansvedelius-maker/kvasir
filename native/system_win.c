@@ -54,20 +54,24 @@ static LRESULT CALLBACK on_window(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!c->lpData || c->cbData == 0 || c->cbData > MAX_HANDED * sizeof(wchar_t) || c->cbData % sizeof(wchar_t)) return 0;
             const wchar_t *s = (const wchar_t *)c->lpData;
             size_t n = c->cbData / sizeof(wchar_t), from = 0;
-            unsigned taken = 0;
-            for (size_t i = 0; i < n; i++) {
+            unsigned before = g_count;
+            // All files or none. After a no, the other start opens them in a window of its own.
+            int ok = s[n - 1] == 0;
+            for (size_t i = 0; ok && i < n; i++) {
                 if (s[i] != 0) continue;
                 size_t len = i - from;
-                if (len > 0 && len < MAX_PATH_UNITS && g_count < MAX_WAITING) {
-                    wchar_t *copy = HeapAlloc(GetProcessHeap(), 0, (len + 1) * sizeof(wchar_t));
-                    if (!copy) break;
+                wchar_t *copy = NULL;
+                if (len > 0 && len < MAX_PATH_UNITS && g_count < MAX_WAITING) copy = HeapAlloc(GetProcessHeap(), 0, (len + 1) * sizeof(wchar_t));
+                if (copy) {
                     memcpy(copy, s + from, (len + 1) * sizeof(wchar_t));
                     g_files[g_count++] = copy;
-                    taken++;
-                }
+                } else ok = 0;
                 from = i + 1;
             }
-            if (!taken) return 0;
+            if (!ok) {
+                while (g_count > before) HeapFree(GetProcessHeap(), 0, g_files[--g_count]);
+                return 0;
+            }
             if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
             return 1;

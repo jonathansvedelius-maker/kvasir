@@ -329,6 +329,17 @@ def pages(d, config):
             command(h, "previous tab")
         assert names == {"one.md - Kvasir", "two.md - Kvasir", "three.md - Kvasir"}, names
         print("ok   all three files are in it")
+        # More files than a window takes at once. None of them may be lost.
+        many = ["many%d.txt" % i for i in range(70)]
+        for n in many:
+            put(n, n)
+        q = subprocess.Popen([exe] + many, cwd=docs)
+        ps.append(q)
+        other = window(q.pid)
+        until(lambda: title(other) == "many69.txt - Kvasir", "too many files for the open window get a window of their own")
+        assert "many" not in title(h), title(h)
+        command(other, "next tab")
+        until(lambda: title(other) == "many0.txt - Kvasir", "and all of them are in it")
     finally:
         for x in ps:
             x.kill(), x.wait()
