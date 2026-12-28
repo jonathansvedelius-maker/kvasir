@@ -287,6 +287,81 @@ with tempfile.TemporaryDirectory() as d:
         until(lambda: title(h) == "big.ts - Kvasir", "the files are in the same order as on the command line")
     finally:
         p.kill()
+    # Markdown as a page, and back to the text.
+    note = os.path.join(d, "note.md")
+    sample = """# Kvasir på svenska
+
+En editor med **fet**, *kursiv*, ~~struken~~ och `kod i texten`. Läs mer på [webbplatsen](https://example.com) eller i [listan](#listor).
+
+## Listor
+
+- Första punkten är så lång att den måste brytas över flera rader, för annars syns det inte om raderna hamnar rätt under varandra i listan.
+  - En punkt inuti
+- [x] Klart
+- [ ] Kvar att göra
+1. Ett
+2. Två
+
+> Ett citat som någon har sagt.
+>
+> Med två stycken.
+
+```ts
+export function load(path: string): number {
+  return path.length * 2; // en kommentar
+}
+```
+
+| Tema | Ljust | Beskrivning |
+|---|:-:|---|
+| Aurora | Nej | Mörkblått med starka färger |
+| Aquilora | **Ja** | Vitt med `blått` |
+
+---
+
+Slut.
+"""
+    with open(note, "w", encoding="utf-8", newline="\n") as f:
+        f.write(sample)
+    os.makedirs(config, exist_ok=True)
+    for theme in ["Aurora", "Aquilora"]:
+        with open(os.path.join(config, "settings.json"), "w") as f:
+            f.write('{"theme": "%s"}' % theme)
+        p = subprocess.Popen([exe, note])
+        try:
+            h = window(p.pid)
+            until(lambda: title(h) == "note.md - Kvasir", "a Markdown file opens as text")
+            time.sleep(0.3)
+            if out:
+                shot(h, os.path.join(out, "md-text-%s.png" % theme.lower()))
+            press(h, 0x70)
+            write_text(h, "as a page")
+            u.PostMessageW(h, KEYDOWN, 0x0D, 1)
+            # The page must be there at once, and not first at the next blink of the caret.
+            time.sleep(0.15)
+            back = pixel(h, 40, 125)
+            assert any(pixel(h, x, 125) != back for x in range(186, 260)), "FAIL: the page is empty at first"
+            time.sleep(0.35)
+            if out:
+                shot(h, os.path.join(out, "md-page-%s.png" % theme.lower()))
+            # The heading must be at the top of the page, and not only its line.
+            back = pixel(h, 40, 125)
+            assert any(pixel(h, x, 125) != back for x in range(186, 260)), "FAIL: the heading is not where it should be"
+            write_text(h, "x")
+            press(h, 0x0D)
+            assert title(h) == "note.md - Kvasir", "FAIL: typing on the page changed the text"
+            print("ok   typing on the page does not change the text")
+            press(h, 0x23)
+            time.sleep(0.5)
+            if out:
+                shot(h, os.path.join(out, "md-end-%s.png" % theme.lower()))
+            press(h, 0x1B)
+            time.sleep(0.2)
+            write_text(h, "x")
+            until(lambda: title(h).startswith("•"), "Escape goes back to the text, which can be edited")
+        finally:
+            p.kill()
+    os.remove(os.path.join(config, "settings.json"))
     # Themes and settings.
     themes = os.path.join(config, "themes")
     os.makedirs(themes)

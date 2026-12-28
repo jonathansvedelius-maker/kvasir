@@ -11,7 +11,7 @@ pub enum Cmd {
     ZoomIn, ZoomOut, ZoomReset, ToggleTheme, ToggleMinimap
     CopyPath, Reveal, Quit
     Reopen, FindWord, GoBracket, JoinLines, LineBelow, LineAbove
-    Settings, PickTheme, PickFont, EditTheme, CopyThemeGuide, PasteTheme, SettingsFile, MakeDefault
+    Settings, PickTheme, PickFont, EditTheme, CopyThemeGuide, PasteTheme, SettingsFile, MakeDefault, TogglePage
     /// Goes to a tab by its place, counted from 0. The last one also answers to 9.
     GoTab(u64)
 }
@@ -20,10 +20,10 @@ pub enum Cmd {
 pub fn mac() -> bool { std.os.macos() }
 
 /// Order in the command palette.
-pub const COMMANDS: [Cmd; 54] = [
+pub const COMMANDS: [Cmd; 55] = [
     .Open, .Save, .SaveAs, .SaveAll, .New, .CloseTab, .Format, .Find, .Replace, .GoTo,
     .Comment, .Duplicate, .DeleteLine, .MoveUp, .MoveDown, .SortLines, .TrimEnds, .Upper, .Lower,
-    .PickLang, .PickEncoding, .ToggleEol, .NextIssue, .ToggleMask, .ToggleTheme, .ToggleMinimap,
+    .TogglePage, .PickLang, .PickEncoding, .ToggleEol, .NextIssue, .ToggleMask, .ToggleTheme, .ToggleMinimap,
     .ZoomIn, .ZoomOut, .ZoomReset, .Undo, .Redo, .Cut, .Copy, .Paste, .SelectAll,
     .NextTab, .PrevTab, .Reopen, .FindWord, .GoBracket, .JoinLines, .LineBelow, .LineAbove, .CopyPath, .Reveal,
     .Settings, .PickTheme, .PickFont, .EditTheme, .CopyThemeGuide, .PasteTheme, .SettingsFile, .MakeDefault, .Quit,
@@ -77,6 +77,7 @@ pub fn Cmd.info(c: Cmd) -> (str, str) {
         .ToggleMinimap => ("Show or hide the minimap", "")
         .CopyPath => ("Copy file path", "")
         .Reveal => ("Show in File Explorer", "")
+        .TogglePage => ("Show Markdown as a page or as text", "Ctrl+Shift+V")
         .Quit => ("Quit", "Alt+F4")
         .Reopen => ("Open the last closed tab again", "Ctrl+Shift+T")
         .FindWord => ("Find the word at the caret", "Ctrl+F3")
@@ -93,6 +94,16 @@ pub fn Cmd.info(c: Cmd) -> (str, str) {
         .PasteTheme => ("Add theme from clipboard", "")
         .SettingsFile => ("Open the settings file", "")
         .MakeDefault => ("Make Kvasir the default app for code files", "")
+    }
+}
+
+/// True for commands that make sense while a Markdown file is shown as a page. The others go back to the text.
+pub fn Cmd.on_page(c: Cmd) -> bool {
+    match c {
+        .New | .Open | .Save | .SaveAs | .SaveAll | .CloseTab | .NextTab | .PrevTab | .Palette | .ToggleMask => true
+        .ZoomIn | .ZoomOut | .ZoomReset | .ToggleTheme | .ToggleMinimap | .CopyPath | .Reveal | .Quit | .Reopen => true
+        .Settings | .PickTheme | .PickFont | .EditTheme | .CopyThemeGuide | .PasteTheme | .SettingsFile | .MakeDefault | .TogglePage | .GoTab(_) => true
+        _ => false
     }
 }
 
@@ -138,6 +149,7 @@ priv fn shared(c: u8, shift: bool) -> Option<Cmd> {
         return match c {
             's' => .Some(.SaveAs)
             'p' => .Some(.Palette)
+            'v' => .Some(.TogglePage)
             'z' => .Some(.Redo)
             'u' => .Some(.Upper)
             'f' => .Some(.Format)

@@ -21,6 +21,7 @@ pub struct Lang {
 pub const PLAIN: u64 = 0
 pub const ENV: u64 = 1
 pub const JSON: u64 = 2
+pub const MARKDOWN: u64 = 6
 pub const LANGS: u64 = 35
 
 pub fn lang(ix: u64) -> Lang {

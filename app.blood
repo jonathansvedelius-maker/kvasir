@@ -28,6 +28,8 @@ pub enum Fx {
     Copy { text: str }
     Paste
     Reveal { path: str }
+    /// An address or a file from a page.
+    Follow { link: str }
     Reload { tab: u64 }
     /// Look the themes or fonts up, then show the list.
     Themes
@@ -96,6 +98,11 @@ pub struct Doc {
     seen_lang: u64 = 9999
     issues: Vec<Issue> = []
     issues_rev: u64 = 9999
+    /// Shows Markdown as a page to read.
+    reading: bool = false
+    page: Page = Page {}
+    /// The line to go to when the page has been made.
+    page_from: Option<u64> = .None
 }
 
 priv const STRIDE: u64 = 32
@@ -129,7 +136,10 @@ pub fn Doc.load(mut d: Doc, path: str, got: Decoded) {
     d.marks.clear()
     d.seen_lang = 9999
     d.issues_rev = 9999
+    d.page = Page {}
 }
+
+pub fn Doc.reads(d: Doc) -> bool { d.reading && d.lang == MARKDOWN }
 
 /// Keeps `edited` and the caches in step after a change.
 pub fn Doc.touched(mut d: Doc, compare: bool) {
@@ -329,7 +339,7 @@ priv fn App.setting(a: App, c: Cmd) -> str {
 pub fn App.cw(a: App) -> f32 { a.font * a.ratio }
 pub fn App.lh(a: App) -> f32 { std.f32.round(a.font * 1.58) }
 pub fn App.edit_h(a: App) -> f32 { std.num.max<f32>(a.h - TABS_H - STATUS_H, 40.0) }
-pub fn App.map_w(a: App) -> f32 { if a.map && a.w > 620.0 { MAP_W } else { 0.0 } }
+pub fn App.map_w(a: App) -> f32 { if a.map && !a.docs[a.tab].reads() && a.w > 620.0 { MAP_W } else { 0.0 } }
 
 pub fn App.gutter(a: App) -> f32 {
     let n = a.docs[a.tab].buf.lines.len()
@@ -346,6 +356,7 @@ pub fn App.page(a: App) -> u64 { std.num.max<u64>((a.edit_h() / a.lh()).to_u64()
 
 /// The furthest scroll. The last line of a long file can go to the middle of the window.
 pub fn App.max_y(a: App) -> f32 {
+    if a.docs[a.tab].reads() { return std.num.max<f32>(a.docs[a.tab].page.h - a.edit_h(), 0.0) }
     let whole = a.docs[a.tab].buf.lines.len().to_f32() * a.lh()
     if whole <= a.edit_h() { 0.0 } else { whole - a.edit_h() * 0.5 }
 }
@@ -420,6 +431,10 @@ priv fn App.wheel(mut a: App, dx: f32, dy: f32, precise: bool, mods: ui.Mods) {
     }
     let side = if mods.shift && dy.abs() > dx.abs() { dy } else { dx }
     let down = if mods.shift { 0.0 } else { dy }
+    if a.docs[a.tab].reads() {
+        a.scroll(a.docs[a.tab].goal + dy, precise)
+        return
+    }
     // Fingers never move quite straight, so the larger direction decides.
     if down.abs() >= side.abs() {
         a.scroll(a.docs[a.tab].goal + down, precise)
@@ -429,6 +444,95 @@ priv fn App.wheel(mut a: App, dx: f32, dy: f32, precise: bool, mods: ui.Mods) {
     // The lines on screen can all be shorter than the place we are at. Then going right does nothing.
     let most = if side > 0.0 { std.num.max<f32>(a.max_x(), x) } else { x }
     a.docs[a.tab].x = std.num.max<f32>(std.num.min<f32>(x + side, most), 0.0)
+}
+
+// ---- Markdown as a page
+
+/// Switches between the page and the text, and stays at the same place in the file.
+priv fn App.toggle_page(mut a: App) {
+    let t = a.tab
+    if a.docs[t].lang != MARKDOWN {
+        a.say("Only Markdown can be shown as a page", false)
+        return
+    }
+    if a.docs[t].reading { a.leave_page() } else {
+        a.docs[t].page_from = .Some((a.docs[t].y / a.lh()).to_u64())
+        a.docs[t].reading = true
+        a.docs[t].page = Page {}
+        a.panel = .None
+        a.grab = .None
+    }
+}
+
+priv fn App.leave_page(mut a: App) {
+    let t = a.tab
+    let line: u64 = 0
+    for at in a.docs[t].page.lines { if at.1 <= a.docs[t].y + 40.0 { line = at.0 } }
+    if a.docs[t].y <= 0.0 { line = 0 }
+    a.docs[t].reading = false
+    a.docs[t].page = Page {}
+    a.docs[t].x = 0.0
+    a.grab = .None
+    a.scroll(line.to_f32() * a.lh(), true)
+}
+
+/// True when the page has to be made again. It depends on the text, the size and the width.
+pub fn App.page_old(a: App) -> bool {
+    let t = a.tab
+    if !a.docs[t].reads() { return false }
+    !a.docs[t].page.made || a.docs[t].page.rev != a.docs[t].buf.rev || a.docs[t].page.w != a.w || a.docs[t].page.size != a.font || a.docs[t].page.ratio != a.ratio
+}
+
+pub fn App.set_page(mut a: App, blocks: Vec<Block>, move widths: Map<Word, f32>) {
+    let t = a.tab
+    // A new width or size moves everything, so the line at the top is found again.
+    let from: Option<u64> = a.docs[t].page_from
+    if from is .None && a.docs[t].page.made && a.docs[t].y > 0.0 { for at in a.docs[t].page.lines { if at.1 <= a.docs[t].y + 1.0 { from = .Some(at.0) } } }
+    a.docs[t].page = lay_page(blocks, move widths, a.ratio, a.w, a.font)
+    a.docs[t].page.rev = a.docs[t].buf.rev
+    a.docs[t].page_from = .None
+    if from is .Some(line) {
+        let y: f32 = 0.0
+        for at in a.docs[t].page.lines { if at.0 <= line { y = at.1 } }
+        a.scroll(if line == 0 { 0.0 } else { y - 12.0 }, true)
+    }
+}
+
+/// The link at a point on the page.
+priv fn App.link_at(a: App, x: f32, y: f32) -> str {
+    let at = y + a.docs[a.tab].y
+    for p in a.docs[a.tab].page.pieces {
+        if !p.link.is_empty() && x >= p.x - 3.0 && x <= p.x + p.w + 3.0 && at >= p.y && at <= p.y + p.h { return p.link.clone() }
+    }
+    ""
+}
+
+pub fn App.follow(mut a: App, link: str) {
+    if !link.starts_with("#") {
+        a.fx.push(.Follow { link: link.clone() })
+        return
+    }
+    let to: f32 = -1.0
+    for head in a.docs[a.tab].page.heads { if to < 0.0 && head.0 == link[1..].lower() { to = head.1 } }
+    if to >= 0.0 { a.scroll(to - 12.0, false) } else { a.say("There is no heading called ${link[1..]}", false) }
+}
+
+priv fn App.page_key(mut a: App, key: ui.KeyIn, m: ui.Mods) {
+    let at = a.docs[a.tab].goal
+    let ctrl = m.cmd || m.ctrl
+    let screen = a.edit_h() - a.lh() * 2.0
+    match key {
+        .Escape => a.leave_page()
+        .Up => a.scroll(at - a.lh() * 3.0, false)
+        .Down => a.scroll(at + a.lh() * 3.0, false)
+        .PageUp => a.scroll(at - screen, false)
+        .PageDown => a.scroll(at + screen, false)
+        .Space => a.scroll(if m.shift { at - screen } else { at + screen }, false)
+        .Home => a.scroll(0.0, false)
+        .End => a.scroll(a.max_y(), false)
+        .Enter | .Backspace | .Delete | .Tab => if !ctrl { a.say("This is the page. Press Escape to edit the text", false) }
+        _ => ()
+    }
 }
 
 /// First line in the minimap.
@@ -779,7 +883,18 @@ pub fn App.run(mut a: App, c: Cmd) {
     let rev = a.docs[t].buf.rev
     let compare = false
     let follow = true
+    if a.docs[t].reads() && !c.on_page() {
+        if c is .Copy || c is .SelectAll || c is .Cut {
+            a.say("Press Escape to go to the text, where you can copy", false)
+            return
+        }
+        a.leave_page()
+    }
     match c {
+        .TogglePage => {
+            a.toggle_page()
+            return
+        }
         .New => a.add_blank()
         .Open => a.fx.push(.OpenDialog)
         .Save => a.fx.push(.Save { tab: t })
@@ -1092,7 +1207,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Run(c) => a.run(c)
         .Key { key, mods } => {
             let (k, m) = if mac() { nav_mac(key, mods) } else { (key, mods) }
-            if !(a.panel is .None) { a.panel_key(k, m) } else if keymap(k, m) is .Some(c) { a.run(c) } else { a.edit_key(k, m) }
+            if !(a.panel is .None) { a.panel_key(k, m) } else if keymap(k, m) is .Some(c) { a.run(c) } else if a.docs[a.tab].reads() { a.page_key(k, m) } else { a.edit_key(k, m) }
         }
         .Text { text } => {
             if !(a.panel is .None) {
@@ -1100,6 +1215,10 @@ pub fn App.update(mut a: App, move msg: Msg) {
                 return
             }
             let t = a.tab
+            if a.docs[t].reads() {
+                if text == " " { a.page_key(.Space, ui.Mods {}) } else { a.say("This is the page. Press Escape to edit the text", false) }
+                return
+            }
             if is_prose(a.docs[t].lang) { a.docs[t].buf.type_text(text) } else { a.docs[t].buf.type_pairs(text, a.docs[t].unit.clone()) }
             a.docs[t].touched(false)
             a.reveal(false)
@@ -1159,6 +1278,11 @@ priv fn App.press(mut a: App, x: f32, y: f32, clicks: u32, shift: bool) {
         // A click beside the handle brings the handle there.
         a.grip = if y >= top && y < top + size { y - top } else { size * 0.5 }
         a.bar_jump(y)
+        return
+    }
+    if a.docs[a.tab].reads() {
+        let link = a.link_at(x, y)
+        if !link.is_empty() { a.follow(link) }
         return
     }
     if a.map_w() > 0.0 && x >= a.w - a.map_w() {
