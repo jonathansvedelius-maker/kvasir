@@ -1,0 +1,139 @@
+namespace kvasir
+
+priv fn labels(a: App) -> str {
+    let out = ""
+    if a.menu is .Some(m) { for c in m.choices { out.push("${c.label}|") } }
+    out
+}
+
+/// The test input of Blood has only the left button, so this sends what the right one leads to. `e2e.py` clicks for real.
+priv fn right(mut w: ui.Scene<Msg>, mut a: App, mut sh: ui.Window, x: f32, y: f32) {
+    a.update(.Menu { x, y: y - TABS_H })
+    a.update(.Release)
+    w.invalidate()
+    turn(mut w, mut a, mut sh)
+}
+
+priv fn open(name: str, text: str) -> App {
+    let a = with_text(name, text)
+    a.w = 900.0
+    a.h = 600.0
+    a
+}
+
+test "a right click opens the menu, and a click on Copy copies the selection" {
+    let a = open("a.ts", "one two\nthree\n")
+    let w = ui.Scene.open<Msg>(64, 900.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    turn(mut w, mut a, mut sh)
+    a.docs[0].buf.anchor = Pos {}
+    a.docs[0].buf.caret = Pos { line: 0, col: 3 }
+    let x = a.gutter() + a.cw() * 1.5
+    let y = TABS_H + a.lh() * 0.5
+    right(mut w, mut a, mut sh, x, y)
+    assert labels(a) == "Cut|Copy|Paste|Select all|Comment or uncomment lines|"
+    assert a.docs[0].buf.has_sel()
+    // Copy is the second line of the card.
+    let .Some(card) = w.rect_of(ui.key("root").child("menu").child("card")) else { assert false; return }
+    let (cx, cy) = (card.x + 40.0, card.y + MENU_PAD + MENU_ROW * 1.5)
+    click(mut w, mut a, cx, cy)
+    assert a.menu is .None && a.fx.len() == 1 && a.fx[0] == (Fx.Copy { text: "one" })
+    // The keyboard goes back to the text.
+    turn(mut w, mut a, mut sh)
+    w.input_with(mut a, .Commit { text: "x" }, draw, on)
+    assert a.docs[0].buf.text() == "x two\nthree\n"
+}
+
+test "a right click outside the selection moves the caret" {
+    let a = open("a.ts", "one\ntwo\n")
+    a.run(.SelectAll)
+    a.docs[0].buf.caret = Pos { line: 0, col: 2 }
+    a.update(.Menu { x: a.gutter() + a.cw(), y: a.lh() * 1.5 })
+    assert !a.docs[0].buf.has_sel() && a.docs[0].buf.caret == (Pos { line: 1, col: 1 })
+    assert labels(a).starts_with("Cut line|Copy line|Paste|")
+    a.update(.MenuPick(1))
+    assert a.fx[0] == (Fx.Copy { text: "two\n" })
+}
+
+test "a click beside the menu only closes it, and a right click moves it" {
+    let a = open("a.txt", "one\ntwo\nthree\n")
+    let w = ui.Scene.open<Msg>(64, 900.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    turn(mut w, mut a, mut sh)
+    right(mut w, mut a, mut sh, 880.0, 590.0 - STATUS_H)
+    let .Some(card) = w.rect_of(ui.key("root").child("menu").child("card")) else { assert false; return }
+    assert card.x + card.w <= 900.0 && card.y + card.h <= 600.0
+    let caret = a.docs[0].buf.caret
+    right(mut w, mut a, mut sh, 100.0, TABS_H + 5.0)
+    assert a.menu is .Some(_) && a.docs[0].buf.caret != caret
+    let again = a.docs[0].buf.caret
+    click(mut w, mut a, 700.0, 400.0)
+    assert a.menu is .None && a.docs[0].buf.caret == again
+}
+
+test "the keyboard works in the menu" {
+    let a = open("a.txt", "one\n")
+    let none = ui.Mods {}
+    a.update(.Menu { x: 200.0, y: 5.0 })
+    a.update(.Key { key: .Up, mods: none })
+    a.update(.Key { key: .Enter, mods: none })
+    assert a.menu is .None && a.docs[0].buf.has_sel()
+    a.update(.Menu { x: 100.0, y: 5.0 })
+    a.update(.Key { key: .Escape, mods: none })
+    assert a.menu is .None
+    // Typing goes on in the text.
+    a.update(.Menu { x: 100.0, y: 300.0 })
+    a.update(.Text { text: "x" })
+    assert a.menu is .None && a.docs[0].buf.text().contains("x")
+}
+
+test "paste from the menu goes to the text and not to the search field" {
+    let a = open("a.txt", "one\n")
+    a.run(.Find)
+    a.update(.Menu { x: 0.0, y: 5.0 })
+    a.update(.MenuPick(2))
+    assert a.fx.len() == 1 && a.fx[0] == Fx.Paste
+    a.paste("new ")
+    assert a.docs[0].buf.text().contains("new ")
+}
+
+test "the menu on a page has the link, and nothing that changes the text" {
+    let a = reader("[a link](https://x.se)\n\nMore\n")
+    a.w = 900.0
+    a.h = 600.0
+    a.run(.TogglePage)
+    lay(mut a)
+    let p = a.docs[0].page.pieces[0].clone()
+    a.update(.Menu { x: p.x + 2.0, y: p.y + 2.0 })
+    assert labels(a) == "Open link|Copy link|Select all|Find|Show text|"
+    a.update(.Release)
+    assert a.fx.is_empty()
+    a.update(.MenuPick(1))
+    assert a.fx.len() == 1 && a.fx[0] == (Fx.Copy { text: "https://x.se" })
+    a.run(.SelectAll)
+    a.update(.Menu { x: 5.0, y: 500.0 })
+    assert labels(a) == "Copy|Select all|Find|Show text|"
+}
+
+test "a right click on a tab gives its own menu" {
+    let a = open("a.txt", "one\n")
+    a.docs[0].path = "/a.txt"
+    a.add_blank()
+    a.update(.TabMenu { tab: 1, x: 300.0 })
+    assert labels(a) == "Close tab|"
+    a.update(.TabMenu { tab: 0, x: 20.0 })
+    assert a.tab == 0 && a.menu is .Some(m) && m.choices.len() == 3
+    a.update(.MenuPick(0))
+    assert a.docs.len() == 1 && a.docs[0].path.is_empty()
+}
+
+test "a question closes the menu" {
+    let a = open("a.txt", "one\n")
+    a.update(.Text { text: "x" })
+    a.update(.Menu { x: 100.0, y: 5.0 })
+    a.run(.CloseTab)
+    a.update(.Key { key: .Escape, mods: ui.Mods {} })
+    assert a.menu is .None
+}

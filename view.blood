@@ -10,6 +10,7 @@ priv fn ui_font(size: f32, face: u8) -> ui.Font { ui.Font { face, explicit_face:
 pub fn focus_id(a: App) -> ui.Id {
     let root = ui.key("root")
     if !(a.ask is .None) { return root.child("ask") }
+    if a.menu is .Some(_) { return root.child("menu") }
     match a.panel {
         .None | .Find => root.child("main").child("edit")
         _ => root.child("list")
@@ -39,7 +40,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             .Find => draw_find(a, l, mut v)
             _ => draw_list(a, l, mut v)
         }
-        if !(a.ask is .None) { draw_ask(a, l, mut v) }
+        if !(a.ask is .None) { draw_ask(a, l, mut v) } else if a.menu is .Some(m) { draw_menu(a, m, l, mut v) }
     }
 }
 
@@ -98,6 +99,7 @@ priv fn draw_tabs(a: App, l: Look, mut v: ui.View<Msg>) {
                 v.spacer("e", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
             }
             v.on_click(.Tab(i))
+            v.on_input { move e => if e.kind is .Down { button, .. } && opens_menu(button, e.mods) { .Send(.TabMenu { tab: i, x: e.rect.x + e.x }) } else { .Pass } }
             v.describe_click_label(a.docs[i].name)
         }
         icon_button(l, mut v, "new", "plus", "New file", false, .Run(.New))
@@ -131,7 +133,7 @@ priv fn draw_editor(a: App, l: Look, mut v: ui.View<Msg>) {
     }
     v.on_input { move e =>
         match e.kind {
-            .Down { button, clicks } => if button is .Left { .Send(.Down { x: e.x, y: e.y, clicks, shift: e.mods.shift }) } else if button is .Middle && reads { .Send(.Middle { x: e.x, y: e.y }) } else { .Take }
+            .Down { button, clicks } => if opens_menu(button, e.mods) { .Send(.Menu { x: e.x, y: e.y }) } else if button is .Left { .Send(.Down { x: e.x, y: e.y, clicks, shift: e.mods.shift }) } else if button is .Middle && reads { .Send(.Middle { x: e.x, y: e.y }) } else { .Take }
             .Move => {
                 if !(a.grab is .None) { return .Send(.Drag { x: e.x, y: e.y }) }
                 if a.on_bar(e.x) != a.near { return .Send(.Near(!a.near)) }
@@ -630,6 +632,44 @@ priv fn draw_list(a: App, l: Look, mut v: ui.View<Msg>) {
     }
     v.on_click(.ClosePanel)
     v.on_input { move e => keys(e) }
+}
+
+/// On a Mac, a click with Ctrl is a right click.
+priv fn opens_menu(button: ui.Button, mods: ui.Mods) -> bool { button is .Right || (mac() && button is .Left && mods.ctrl) }
+
+priv fn draw_menu(a: App, m: Menu, l: Look, mut v: ui.View<Msg>) {
+    let layer = v.style(ui.Style { overlay: true, ..ui.Style.plain() })
+    // Near an edge, the menu moves in so that all of it shows.
+    let left = std.num.max<f32>(std.num.min<f32>(m.x, a.w - MENU_W - 6.0), 6.0)
+    let top = std.num.max<f32>(std.num.min<f32>(m.y, a.h - m.h() - 6.0), 6.0)
+    v.col("menu", ui.Box { w: .Fill, h: .Fill, style: layer, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let c = v.style(ui.Style { bg: .Some(rgb(l.raised)), radius: 9.0, border_w: 1.0, border: .Some(rgb(l.line)), pad: ui.Insets.all(MENU_PAD), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.35, overlay: true, ..ui.Style.plain() })
+        v.col("card", ui.Box { w: .Fixed { pt: MENU_W }, h: .Hug, style: c }) { mut v =>
+            for i in 0..m.choices.len() {
+                if m.choices[i].group {
+                    v.stack_at("gap", i, ui.Box { w: .Fill, h: .Fixed { pt: MENU_GAP } }) { mut v =>
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, MENU_GAP * 0.5, MENU_W - MENU_PAD * 2.0 - 16.0, 1.0), fill: rgb(l.line) })
+                    }
+                }
+                let s = v.style(ui.Style { bg: if m.pick == .Some(i) { .Some(rgba(l.accent, 0.2)) } else { .None }, hover_bg: .Some(rgb(l.line)), radius: 5.0, ..ui.Style.plain() })
+                v.row_at("item", i, ui.Box { w: .Fill, h: .Fixed { pt: MENU_ROW }, style: s }) { mut v =>
+                    let _ = v.paint_text(m.choices[i].label, ui.PaintText { at: ui.Rect.new(10.0, 5.0, MENU_W - 20.0, 18.0), color: rgb(l.text), font: ui_font(13.0, 0) })
+                    let _ = v.paint_text(m.choices[i].hint, ui.PaintText { at: ui.Rect.new(MENU_W - 120.0, 5.0, 100.0, 18.0), color: rgb(l.soft), font: ui.Font { align: .Right, ..ui_font(12.0, 0) } })
+                }
+                v.on_click(.MenuPick(i))
+                v.describe_click_label(m.choices[i].label)
+            }
+        }
+        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            // A right click somewhere else in the text moves the menu there.
+            .Down { button, .. } => if opens_menu(button, e.mods) && e.y > TABS_H { .Send(.Menu { x: e.x, y: e.y - TABS_H }) } else { .Send(.CloseMenu) }
+            .Wheel { .. } => .Send(.CloseMenu)
+            _ => keys(e)
+        }
+    }
 }
 
 priv fn draw_ask(a: App, l: Look, mut v: ui.View<Msg>) {

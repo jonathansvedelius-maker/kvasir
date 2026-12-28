@@ -132,3 +132,13 @@ test "a very long .env file is checked when asked" {
     let b = with_text(".env", "A=1\nB\n")
     assert b.docs[0].issues.len() == 1
 }
+
+test "closing a tab does not mark the one that takes its place as unsaved" {
+    let a = with_text("a.txt", "one")
+    a.docs.push(Doc.new("b.txt"))
+    a.docs[1].load("b.txt", Decoded { text: "two", encoding: .Utf8, eol: .Lf })
+    a.docs[1].buf.insert("x")
+    a.docs[1].edited = false
+    a.run(.CloseTab)
+    assert a.docs.len() == 1 && a.docs[0].name == "b.txt" && !a.docs[0].dirty()
+}

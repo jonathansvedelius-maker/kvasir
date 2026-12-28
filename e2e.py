@@ -228,6 +228,66 @@ def keep(h, name):
         shot(h, os.path.join(out, name + ".png"))
 
 
+def mouse(h, x, y, right=False):
+    """A click at a point of the window's inside."""
+    scale = u.GetDpiForWindow(h) / 96
+    at = round(y * scale) << 16 | round(x * scale)
+    down, held = (0x204, 2) if right else (0x201, 1)
+    for msg, keys in [(0x200, 0), (down, held), (down + 1, 0)]:
+        u.PostMessageW(h, msg, keys, at)
+        time.sleep(0.05)
+    time.sleep(0.25)
+
+
+def menu(d):
+    """The right-click menu. A line of it is 28 high, there is 5 above the first, and 9 between groups."""
+    name, note = os.path.join(d, "menu.ts"), os.path.join(d, "menu.md")
+    with open(name, "w", newline="\n") as f:
+        f.write("one\ntwo\nthree\n")
+    with open(note, "w", newline="\n") as f:
+        f.write("[A link to follow](https://example.com)\n\nText.\n")
+    p = subprocess.Popen([exe, note, name])
+    try:
+        h = window(p.pid)
+        until(lambda: title(h) == "menu.ts - Kvasir", "a file for the right-click menu opens")
+        time.sleep(0.3)
+        mouse(h, 100, 71, right=True)
+        keep(h, "menu-text")
+        mouse(h, 160, 71 + 5 + 28 * 4 + 18 + 14)
+        until(lambda: title(h).startswith("•"), "a right click opens a menu, and a click in it runs the command")
+        command(h, "save")
+        until(lambda: title(h) == "menu.ts - Kvasir", "the file is saved")
+        assert open(name).read() == "one\n// two\nthree\n", "FAIL: the menu worked on another line: %r" % open(name).read()
+        if os.environ.get("CI"):
+            # Only on a build machine, because this replaces what is on the clipboard.
+            mouse(h, 100, 50, right=True)
+            mouse(h, 160, 50 + 5 + 28 + 14)
+            time.sleep(0.3)
+            mouse(h, 100, 50, right=True)
+            mouse(h, 160, 50 + 5 + 56 + 14)
+            until(lambda: title(h).startswith("•"), "Copy and Paste in the menu work")
+            command(h, "save")
+            until(lambda: title(h) == "menu.ts - Kvasir", "the file is saved")
+            got = open(name).read()
+            assert got.count("one") == 2, "FAIL: copy and paste gave %r" % got
+        mouse(h, 60, 20, right=True)
+        until(lambda: title(h) == "menu.md - Kvasir", "a right click on a tab brings it to the front")
+        keep(h, "menu-tab")
+        press(h, 0x1B)
+        assert title(h) == "menu.md - Kvasir"
+        px, py = spot(h, 40, LINK)
+        scale = u.GetDpiForWindow(h) / 96
+        mouse(h, px / scale, py / scale, right=True)
+        keep(h, "menu-page")
+        # Close the tab from its menu.
+        mouse(h, 60, 20, right=True)
+        mouse(h, 60, 20, right=True)
+        mouse(h, 100, 36 + 5 + 14)
+        until(lambda: title(h) == "menu.ts - Kvasir", "Close tab in the menu of a tab closes it")
+    finally:
+        p.kill(), p.wait()
+
+
 def pages(d, config):
     """Markdown as pages: pictures, links between files, searching, changes on disk and one window for all files."""
     import _winapi, winreg
@@ -381,6 +441,7 @@ with tempfile.TemporaryDirectory() as d:
     os.environ["KVASIR_CONFIG"] = config
     if half != "app":
         pages(d, config)
+        menu(d)
     if half == "page":
         print("PASS")
         sys.exit()

@@ -82,6 +82,36 @@ line=$(grep -n Z "$d/tall.txt" | cut -d: -f1)
 [[ "${line:-0}" -gt 40 ]] || { echo "FAIL the trackpad did not scroll down: line ${line:-none}"; exit 1; }
 echo "ok   a trackpad scrolls down although it also moves sideways"
 
+# The right-click menu, with the right button and with Control and a click. The second line of it copies.
+printf 'first line\nsecond line\n' > "$d/menu.txt"
+open -a "$app" "$d/menu.txt"
+until_title "menu.txt - Kvasir" "a file for the right-click menu opens"
+cat > "$d/menu.swift" <<'SWIFT'
+import CoreGraphics
+import Foundation
+let b = CommandLine.arguments[1].split(separator: ",").map { Double($0)! }
+let right = CommandLine.arguments[2] == "right"
+let at = CGPoint(x: b[0] + 200, y: b[1] + 40 + 10)
+for type in [CGEventType.mouseMoved, right ? .rightMouseDown : .leftMouseDown, right ? .rightMouseUp : .leftMouseUp] {
+    let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: right ? .right : .left)
+    if !right && type != .mouseMoved { e?.flags = .maskControl }
+    e?.post(tap: .cghidEventTap)
+    usleep(100_000)
+}
+SWIFT
+for way in right control; do
+  printf 'nothing' | pbcopy
+  swift "$d/menu.swift" "$box" "$way"
+  sleep 0.5
+  screencapture -x "$out/mac-menu-$way.png" || true
+  press 'key code 125'
+  press 'key code 125'
+  press 'key code 36'
+  for _ in $(seq 20); do [[ "$(pbpaste)" == "first line" ]] && break; sleep 0.25; done
+  [[ "$(pbpaste)" == "first line" ]] || { echo "FAIL the menu ($way): the clipboard has '$(pbpaste)'"; exit 1; }
+  echo "ok   the right-click menu copies ($way)"
+done
+
 printf '# Kvasir\n\nText with **bold**, *slanted* and `code`.\n\n- [x] done\n- a [link](https://example.com)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n' > "$d/note.md"
 open -a "$app" "$d/note.md"
 until_title "note.md - Kvasir" "a Markdown file opens"

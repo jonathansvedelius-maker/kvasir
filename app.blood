@@ -50,6 +50,11 @@ pub enum Msg {
     Release
     /// The middle button.
     Middle { x: f32, y: f32 }
+    /// The right button in the text or on the page, and on a tab.
+    Menu { x: f32, y: f32 }
+    TabMenu { tab: u64, x: f32 }
+    MenuPick(u64)
+    CloseMenu
     /// What the mouse is over on a page.
     Hover(Hot)
     /// The copy button of a block of code on a page.
@@ -225,6 +230,8 @@ pub struct App {
     closed: Vec<str> = []
     fx: Vec<Fx> = []
     panel: Panel = .None
+    /// The right-click menu, while it is open.
+    menu: Option<Menu> = .None
     /// First and second line of the panel. The second is the replacement.
     input: Buffer
     with: Buffer
@@ -325,6 +332,7 @@ pub fn App.is_blank(a: App, tab: u64) -> bool {
 
 pub fn App.show(mut a: App, tab: u64) {
     a.tab = tab
+    a.menu = .None
     // A page can be searched but not changed.
     if a.panel is .Find && a.replacing && a.docs[tab].reads() { a.panel = .None }
     a.hot = .None
@@ -676,7 +684,7 @@ pub fn App.copy_y(a: App, c: CodeBox) -> f32 {
 }
 
 /// The link at a point on the page.
-priv fn App.link_at(a: App, x: f32, y: f32) -> str {
+pub fn App.link_at(a: App, x: f32, y: f32) -> str {
     let at = y + a.docs[a.tab].y
     for p in a.docs[a.tab].page.pieces {
         if !p.link.is_empty() && x >= p.x - 3.0 && x <= p.x + p.w + 3.0 && at >= p.y && at <= p.y + p.h { return p.link.clone() }
@@ -1091,7 +1099,11 @@ pub fn App.run(mut a: App, c: Cmd) {
         .Save => a.fx.push(.Save { tab: t })
         .SaveAs => a.fx.push(.SaveAs { tab: t })
         .SaveAll => for i in 0..a.docs.len() { if a.docs[i].dirty() { a.fx.push(.Save { tab: i }) } }
-        .CloseTab => a.close(t)
+        .CloseTab => {
+            // Another file can have this place now, and it has not been changed.
+            a.close(t)
+            return
+        }
         .NextTab => a.show((t + 1) % a.docs.len())
         .PrevTab => a.show((t + a.docs.len() - 1) % a.docs.len())
         .Undo => {
@@ -1238,7 +1250,7 @@ priv fn App.zoom(mut a: App, by: f32) {
 }
 
 /// The selected text.
-priv fn App.chosen(a: App) -> str {
+pub fn App.chosen(a: App) -> str {
     let (from, to) = a.sel()
     if a.docs[a.tab].reads() { a.docs[a.tab].page.slice(from, to) } else { a.docs[a.tab].buf.slice(from, to) }
 }
@@ -1407,6 +1419,7 @@ priv fn is_prose(l: u64) -> bool { lang(l).kind is .Plain || lang(l).kind is .Ma
 pub fn App.update(mut a: App, move msg: Msg) {
     // A question on screen takes every key.
     if !(a.ask is .None) {
+        a.menu = .None
         match msg {
             .Answer(n) => a.answer(n)
             .Key { key, .. } => match key {
@@ -1421,6 +1434,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         }
         return
     }
+    if a.menu_msg(msg) { return }
     match msg {
         .Run(c) => a.run(c)
         .Key { key, mods } => {
@@ -1446,6 +1460,9 @@ pub fn App.update(mut a: App, move msg: Msg) {
             let link = a.link_at(x, y)
             if !link.is_empty() { a.follow(link) }
         }
+        .Menu { x, y } => if a.grab is .None { a.text_menu(x, y) }
+        .TabMenu { tab, x } => a.tab_menu(tab, x)
+        .MenuPick(_) | .CloseMenu => ()
         .Hover(hot) => a.hot = hot
         .CopyCode(i) => if i < a.docs[a.tab].page.codes.len() {
             a.fx.push(.Copy { text: a.docs[a.tab].page.codes[i].text.clone() })
