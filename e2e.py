@@ -318,7 +318,10 @@ def menu(d):
         until(lambda: title(h) == "many8.txt - Kvasir", "nine files open")
         time.sleep(0.3)
         keep(h, "many-tabs")
-        mouse(h, 885, 20)
+        # The button has a fixed place from the right, and the window is narrower on a small screen.
+        r = w.RECT()
+        u.GetClientRect(h, ctypes.byref(r))
+        mouse(h, r.right * 96 / u.GetDpiForWindow(h) - 215, 20)
         write_text(h, "many0")
         keep(h, "many-files")
         press(h, 0x0D)
