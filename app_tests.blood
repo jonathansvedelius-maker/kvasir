@@ -146,16 +146,21 @@ test "closing a tab does not mark the one that takes its place as unsaved" {
 test "every tab on screen has room for its name, and the open one is always there" {
     let a = with_text("0.txt", "x")
     for i in 1..9u64 { a.docs.push(Doc.new("$i.txt")) }
-    for width in [420.0f32, 768.0, 1024.0, 1440.0, 2560.0] {
-        a.w = width
-        for t in 0..9u64 {
-            a.show(t)
-            a.prepare()
-            let (fit, wide) = a.tabs_fit(lights())
-            assert a.tabs_from <= t && t < a.tabs_from + fit && a.tabs_from + fit <= 9
-            let more: f32 = if fit < 9 { MORE_W } else { 0.0 }
-            assert fit.to_f32() * wide + more <= a.w - 178.0 - lights() + 1.0 || fit == 1
-            assert wide >= 90.0
+    a.docs[3].lang = ENV
+    // Room for the window buttons: Windows, and then a Mac.
+    for side in [6.0f32, 90.0] {
+        for width in [min_w(side), 768.0, 1024.0, 1440.0, 2560.0] {
+            a.w = width
+            for t in 0..9u64 {
+                a.show(t)
+                a.prepare()
+                a.keep_tab(side)
+                let (fit, wide) = a.tabs_fit(side)
+                assert a.tabs_from <= t && t < a.tabs_from + fit && a.tabs_from + fit <= 9
+                let more: f32 = if fit < 9 { MORE_W } else { 0.0 }
+                assert fit.to_f32() * wide + more <= a.w - 178.0 - side + 1.0
+                assert wide >= 90.0
+            }
         }
     }
     // A tab that is already on screen stays where it is.
@@ -177,6 +182,16 @@ test "the list of open files goes to the chosen one" {
     a.update(.Text { text: "b" })
     a.update(.Key { key: .Enter, mods: ui.Mods {} })
     assert a.tab == 1 && a.panel is .None
+}
+
+test "closing a tab while the list of open files is up leaves no old rows" {
+    let a = with_text("a.txt", "x")
+    a.docs.push(Doc.new("b.txt"))
+    a.show(1)
+    a.run(.Files)
+    a.run(.CloseTab)
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert a.docs.len() == 1 && a.tab == 0 && a.panel is .None
 }
 
 test "a list fits in the lowest window, and the choice stays on screen" {

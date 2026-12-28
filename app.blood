@@ -343,6 +343,8 @@ pub fn App.is_blank(a: App, tab: u64) -> bool {
 pub fn App.show(mut a: App, tab: u64) {
     a.tab = tab
     a.menu = .None
+    // Its rows are the tabs as they were.
+    if a.panel is .Files { a.panel = .None }
     // A page can be searched but not changed.
     if a.panel is .Find && a.replacing && a.docs[tab].reads() { a.panel = .None }
     a.hot = .None
@@ -455,6 +457,9 @@ pub fn App.lh(a: App) -> f32 { std.f32.round(a.font * 1.58) }
 pub fn App.edit_h(a: App) -> f32 { std.num.max<f32>(a.h - TABS_H - STATUS_H, 40.0) }
 /// The minimap is there when there is more text than the window shows.
 pub fn App.map_w(a: App) -> f32 { if a.map && !a.docs[a.tab].reads() && a.w > 620.0 && a.docs[a.tab].buf.lines.len().to_f32() * a.lh() > a.edit_h() { MAP_W } else { 0.0 } }
+
+/// The narrowest window. The window buttons on a Mac take room from the tabs, so it is wider there.
+pub fn min_w(lights: f32) -> f32 { 414.0 + lights }
 
 /// Room for tabs. The rest is for the buttons, and for the window buttons on a Mac.
 priv fn App.tabs_room(a: App, lights: f32) -> f32 { a.w - 178.0 - lights - (if a.docs[a.tab].lang == ENV { 31.0 } else { 0.0 }) }
