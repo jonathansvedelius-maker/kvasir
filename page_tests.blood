@@ -215,6 +215,11 @@ test "links and pictures can have their address further down" {
     let d = blocks_of("    [a]: b\n    # c\n    ```\n\n[a]\n")
     assert d.len() == 2 && d[0].code.len() == 3 && d[0].code[0] == "[a]: b" && d[0].code[1] == "# c"
     assert d[1].bits[0].link.is_empty()
+    // Code in a quote ends with the quote, and a longer fence has shorter ones inside it.
+    let f = blocks_of("> ```\n> [a]: x\n\n[a]: b\n\n[a]\n")
+    assert f.len() == 2 && f[0].code[0] == "[a]: x" && f[1].bits[0].link == "b"
+    let g = blocks_of("````\n```\n[a]: x\n````\n\n[a]: b\n\n[a]\n")
+    assert g.len() == 2 && g[0].code.len() == 2 && g[1].bits[0].link == "b"
     // Inside a list the same indent is not code, and in a quote it counts from the quote.
     let e = blocks_of("1. one\n\n    [a]: b\n\n[a]\n\n> [c]: d\n\n[c]\n")
     assert e.len() == 3 && e[1].bits[0].link == "b" && e[2].bits[0].link == "d"

@@ -220,19 +220,39 @@ priv fn definition(text: str) -> Option<(str, str)> {
 
 priv fn definitions(lines: Vec<str>) -> Map<str, str> {
     let out = Map.new<str, str>()
-    let code = false
+    // The sign and length of the fence that code started with, and the quote that it stands in.
+    let sign: u8 = 0
+    let long: u64 = 0
+    let inside: u64 = 0
     let listed = false
     for line in lines {
-        let (_, at) = quotes(line, 8)
+        if long > 0 {
+            let (depth, from) = quotes(line, inside)
+            if depth == inside {
+                let row = line[from..].trim()
+                let s: [u8] = row
+                if s.len() >= long && s[0] == sign && run_len(s, 0) == s.len() { long = 0 }
+                continue
+            }
+            // The code ends with its quote, and this line comes after it.
+            long = 0
+        }
+        let (quote, at) = quotes(line, 8)
         let body = line[at..]
         let text = body.trim()
         if text.is_empty() { continue }
         let ind = visual_col(body, skip_space(body, 0))
         // A deep indent makes a line code, but not inside a list.
         if ind >= 4 && !listed { continue }
-        if !code && (ind == 0 || item_mark(text) > 0) { listed = item_mark(text) > 0 }
-        if is_fence(text) { code = !code }
-        if code || !text.starts_with("[") { continue }
+        if ind == 0 || item_mark(text) > 0 { listed = item_mark(text) > 0 }
+        if is_fence(text) {
+            let s: [u8] = text
+            sign = s[0]
+            long = run_len(s, 0)
+            inside = quote
+            continue
+        }
+        if !text.starts_with("[") { continue }
         if definition(text) is .Some((name, to)) { if !out.contains(name) { out.insert(move name, move to) } }
     }
     out
