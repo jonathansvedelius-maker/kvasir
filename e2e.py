@@ -92,12 +92,12 @@ def until(test, what, limit=8):
     tops = []
     each = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)(lambda h, _: tops.append(h) or True)
     u.EnumWindows(each, 0)
-    for h in tops:
+    for i, h in enumerate(tops):
         if title(h).endswith("Kvasir"):
             alive = u.SendMessageTimeoutW(w.HWND(h), 0, None, None, 2, 2000, ctypes.byref(ctypes.c_size_t()))
             print("     %s answers: %s" % (ascii(title(h)), bool(alive)))
             if out:
-                shot(h, os.path.join(out, "failed.png"))
+                shot(h, os.path.join(out, "failed-%d.png" % i))
     raise SystemExit("FAIL: " + what)
 
 
@@ -284,6 +284,45 @@ def menu(d):
         mouse(h, 60, 20, right=True)
         mouse(h, 100, 36 + 5 + 14)
         until(lambda: title(h) == "menu.ts - Kvasir", "Close tab in the menu of a tab closes it")
+    finally:
+        p.kill(), p.wait()
+    # Another program saves the file too. Enter must not replace that version.
+    both = os.path.join(d, "both.txt")
+    with open(both, "w") as f:
+        f.write("one")
+    p = subprocess.Popen([exe, both])
+    try:
+        h = window(p.pid)
+        until(lambda: title(h) == "both.txt - Kvasir", "a file that another program also changes opens")
+        write_text(h, "x")
+        until(lambda: title(h).startswith("•"), "the text is unsaved")
+        with open(both, "w") as f:
+            f.write("other")
+        time.sleep(1.5)
+        command(h, "save")
+        time.sleep(0.5)
+        keep(h, "changed")
+        press(h, 0x0D)
+        time.sleep(1)
+        assert open(both).read() == "other" and title(h).startswith("•"), "FAIL: Enter replaced the version of another program"
+        print("ok   Enter keeps the version another program saved")
+    finally:
+        p.kill(), p.wait()
+    # More files than there is room for: the rest are behind a button beside the tabs.
+    many = [os.path.join(d, "many%d.txt" % i) for i in range(9)]
+    for x in many:
+        open(x, "w").close()
+    p = subprocess.Popen([exe] + many)
+    try:
+        h = window(p.pid)
+        until(lambda: title(h) == "many8.txt - Kvasir", "nine files open")
+        time.sleep(0.3)
+        keep(h, "many-tabs")
+        mouse(h, 885, 20)
+        write_text(h, "many0")
+        keep(h, "many-files")
+        press(h, 0x0D)
+        until(lambda: title(h) == "many0.txt - Kvasir", "the button beside the tabs lists the files that do not fit")
     finally:
         p.kill(), p.wait()
 

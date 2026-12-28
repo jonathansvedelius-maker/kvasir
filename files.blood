@@ -100,8 +100,8 @@ pub fn App.place(mut a: App, move file: Loaded) {
                 a.tab = a.docs.len() - 1
             }
             a.show(a.tab)
-            if !found { a.say("New file. It is created when you save", false) }
-            if large { a.say("This file is large, so it opens as text. Show page can take a while", false) }
+            if !found { a.say("New file, not saved yet", false) }
+            if large { a.say("This file is large, so it opens as text", false) }
             if mixed { a.say("Mixed line endings. Saving makes them all ${eol.label()}", false) }
         }
     }
@@ -193,11 +193,11 @@ pub fn App.check_disk(mut a: App) needs { std.sys.Fs } {
     } else {
         a.docs[t].misses = 0
         a.reload(t)
-        a.say("${a.docs[t].name} was changed by another program and has been read again", false)
+        a.say("${a.docs[t].name} has changed on disk and is up to date here", false)
     }
 }
 
-priv fn folder(path: str) -> Option<str> {
+pub fn folder(path: str) -> Option<str> {
     let s: [u8] = path
     let i = s.len()
     while i > 0 && s[i - 1] != '\\' && s[i - 1] != '/' { i -= 1 }

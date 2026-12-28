@@ -142,3 +142,77 @@ test "closing a tab does not mark the one that takes its place as unsaved" {
     a.run(.CloseTab)
     assert a.docs.len() == 1 && a.docs[0].name == "b.txt" && !a.docs[0].dirty()
 }
+
+test "every tab on screen has room for its name, and the open one is always there" {
+    let a = with_text("0.txt", "x")
+    for i in 1..9u64 { a.docs.push(Doc.new("$i.txt")) }
+    for width in [420.0f32, 768.0, 1024.0, 1440.0, 2560.0] {
+        a.w = width
+        for t in 0..9u64 {
+            a.show(t)
+            a.prepare()
+            let (fit, wide) = a.tabs_fit(lights())
+            assert a.tabs_from <= t && t < a.tabs_from + fit && a.tabs_from + fit <= 9
+            let more: f32 = if fit < 9 { MORE_W } else { 0.0 }
+            assert fit.to_f32() * wide + more <= a.w - 178.0 - lights() + 1.0 || fit == 1
+            assert wide >= 90.0
+        }
+    }
+    // A tab that is already on screen stays where it is.
+    a.w = 1024.0
+    a.show(8)
+    a.prepare()
+    let from = a.tabs_from
+    a.show(7)
+    a.prepare()
+    assert a.tabs_from == from
+}
+
+test "the list of open files goes to the chosen one" {
+    let a = with_text("a.txt", "x")
+    a.docs.push(Doc.new("b.txt"))
+    a.docs[1].path = "/some/folder/b.txt"
+    a.run(.Files)
+    assert a.rows.len() == 2 && a.rows[1].hint == "folder"
+    a.update(.Text { text: "b" })
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert a.tab == 1 && a.panel is .None
+}
+
+test "a list fits in the lowest window, and the choice stays on screen" {
+    let a = with_text("a.txt", "x")
+    a.h = 300.0
+    a.run(.Palette)
+    assert a.list_rows() >= 4 && a.list_rows().to_f32() * 34.0 + TABS_H + 78.0 <= a.h
+    for _i in 0..30u64 { a.update(.Key { key: .Down, mods: ui.Mods {} }) }
+    assert a.pick == 30 && a.pick < a.rows_from() + a.list_rows()
+}
+
+test "settings are found by their short and their long name" {
+    for name in ["theme", "change theme", "font", "change font", "minimap", "make kvasir", "add theme"] {
+        let a = with_text("a.txt", "x")
+        a.run(.Settings)
+        a.update(.Text { text: name.clone() })
+        assert !a.rows.is_empty()
+    }
+}
+
+test "the encoding list starts at the one in use" {
+    let a = with_text("a.txt", "x")
+    a.docs[0].encoding = .Utf16Le
+    a.docs[0].saved_enc = .Utf16Le
+    a.run(.PickEncoding)
+    a.update(.Key { key: .Enter, mods: ui.Mods {} })
+    assert !a.docs[0].dirty()
+}
+
+test "the minimap shows only when there is more than the window holds" {
+    let a = with_text("a.txt", "x")
+    a.w = 1000.0
+    a.h = 600.0
+    assert a.map_w() == 0.0
+    let b = with_text("b.txt", "x\n".repeat(200))
+    b.w = 1000.0
+    b.h = 600.0
+    assert b.map_w() == MAP_W
+}

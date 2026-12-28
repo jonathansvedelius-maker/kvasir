@@ -27,6 +27,11 @@ test "a file changed elsewhere is never overwritten silently" {
         assert !a.write(0, "/a.txt", false)
         assert a.ask == .Changed(0)
         assert std.sys.Fs.read("/a.txt")? == std.bytes.of_str("other")
+        // Enter is the safe answer here: nothing is written, and the text is still unsaved.
+        a.update(.Key { key: .Enter, mods: ui.Mods {} })
+        assert a.ask == .None && a.fx.is_empty() && a.docs[0].dirty()
+        assert !a.write(0, "/a.txt", false)
+        assert a.ask == .Changed(0)
         a.update(.Answer(0))
         assert a.fx.len() == 1
         assert a.write(0, "/a.txt", false)
