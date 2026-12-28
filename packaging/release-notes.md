@@ -2,8 +2,12 @@ A code editor for Windows and Mac that opens `.env` files directly.
 
 New in this version:
 
-- Markdown files can be shown as a page, with headings, lists, tables and links. Choose **Show page** at the bottom of the window, or press Ctrl+Shift+V (⇧⌘V on a Mac). Escape goes back to the text.
-- Stronger colours for code in Kvasir Dark, Kvasir Light and Aurora.
+- Markdown files open as pages. Press Escape to edit the text, and Ctrl+Shift+V (⇧⌘V on a Mac) to go back. You can turn this off in the settings.
+- Pages show your own pictures. You can search a page, and select and copy from it. Every code block has a button that copies the code.
+- A link can go to a heading in another file, and the page changes when another program changes the file.
+- The new theme Aurora Light. Aurora and Aurora Light have moving northern lights behind the page.
+- Kvasir can follow the light or dark mode of the computer, with one theme for each.
+- On Windows, files you open go to the window that is already open.
 
 **Windows 10 and 11:** download the `setup.exe` file and run it. It needs no administrator rights. The app is not signed, so Windows may warn you. Choose **More info**, then **Run anyway**.
 

@@ -212,6 +212,12 @@ test "links and pictures can have their address further down" {
     // Inside code it is text.
     let c = blocks_of("```\n[a]: b\n```\n\n[a]\n")
     assert c[0].code[0] == "[a]: b" && c[1].bits[0].link.is_empty()
+    let d = blocks_of("    [a]: b\n    # c\n    ```\n\n[a]\n")
+    assert d.len() == 2 && d[0].code.len() == 3 && d[0].code[0] == "[a]: b" && d[0].code[1] == "# c"
+    assert d[1].bits[0].link.is_empty()
+    // Inside a list the same indent is not code, and in a quote it counts from the quote.
+    let e = blocks_of("1. one\n\n    [a]: b\n\n[a]\n\n> [c]: d\n\n[c]\n")
+    assert e.len() == 3 && e[1].bits[0].link == "b" && e[2].bits[0].link == "d"
 }
 
 test "numbered lists count on from the first number" {
