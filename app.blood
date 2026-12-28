@@ -48,6 +48,12 @@ pub enum Msg {
     Down { x: f32, y: f32, clicks: u32, shift: bool }
     Drag { x: f32, y: f32 }
     Release
+    /// The middle button.
+    Middle { x: f32, y: f32 }
+    /// What the mouse is over on a page.
+    Hover(Hot)
+    /// The copy button of a block of code on a page.
+    CopyCode(u64)
     /// The mouse came to the scroll bar or left it.
     Near(bool)
     /// `precise` is a trackpad, which sends its own smooth steps.
@@ -61,6 +67,10 @@ pub enum Msg {
     Find(u8)
     Focused
 }
+
+/// What the mouse is over on a page, which decides how the pointer looks.
+@derive(Copy, Eq, Show)
+pub enum Hot { None, Text, Link }
 
 /// Size and time of the file when it was last read or written.
 @derive(Copy, Eq)
@@ -103,6 +113,15 @@ pub struct Doc {
     page: Page = Page {}
     /// The line to go to when the page has been made.
     page_from: Option<u64> = .None
+    /// The heading to go to then, from a link in another file.
+    page_head: str = ""
+    /// Selected text on the page, by row. `spot` is where the mouse is.
+    mark: Pos = Pos {}
+    spot: Pos = Pos {}
+    /// What the file on disk looked like at the last check. It is read when it has stopped changing.
+    next_stamp: Stamp = Stamp {}
+    /// How many times in a row it could not be read.
+    misses: u64 = 0
 }
 
 priv const STRIDE: u64 = 32
@@ -137,6 +156,8 @@ pub fn Doc.load(mut d: Doc, path: str, got: Decoded) {
     d.seen_lang = 9999
     d.issues_rev = 9999
     d.page = Page {}
+    d.mark = Pos {}
+    d.spot = Pos {}
 }
 
 pub fn Doc.reads(d: Doc) -> bool { d.reading && d.lang == MARKDOWN }
@@ -194,7 +215,7 @@ pub struct Row { label: str, hint: str, id: u64, score: u64 = 0 }
 pub enum Ask { None, Unsaved(u64), Changed(u64) }
 
 @derive(Copy, Eq)
-priv enum Grab { None, Text, Map, Bar }
+priv enum Grab { None, Text, Map, Bar, Page }
 
 pub struct App {
     docs: Vec<Doc>
@@ -238,6 +259,13 @@ pub struct App {
     kept: Kept = Kept {}
     theme_stamp: Stamp = Stamp {}
     map: bool = true
+    /// Markdown files open as pages.
+    as_page: bool = true
+    /// Use the `day` theme when the system is light and the `night` theme when it is dark.
+    follow: bool = false
+    day: str = DAY
+    night: str = NIGHT
+    system_dark: bool = false
     mask: bool = false
     font: f32 = FONT_SIZE
     /// Width of one character at 1 pt.
@@ -258,6 +286,24 @@ pub struct App {
     bar_wide: f32 = 0.0
     /// Trackpad movement that is not yet a whole `NOTCH`.
     rest: f32 = 0.0
+    hot: Hot = .None
+    /// The link where the mouse button went down. It is followed when the button comes up, unless text was selected.
+    link: str = ""
+    /// The block of code that was copied last, and how long its button still shows that.
+    copied: u64 = 0
+    copied_ms: u64 = 0
+    pics: Vec<Pic> = []
+    /// Pictures on the page in front that have not been read yet.
+    want: Vec<str> = []
+    /// Pictures have been read since the page was made.
+    new_pics: bool = false
+    /// Widths of single characters, which are the same on every page.
+    glyphs: Map<Word, f32> = Map.new<Word, f32>()
+    /// The northern lights as they were last drawn, and for how long they have moved.
+    sky: Option<ui.ImageId> = .None
+    sky_ms: u64 = 0
+    /// Second, size, background and mode that `sky` was drawn for.
+    sky_for: SkyFor = SkyFor {}
 }
 
 pub fn App.new() -> App {
@@ -279,8 +325,11 @@ pub fn App.is_blank(a: App, tab: u64) -> bool {
 
 pub fn App.show(mut a: App, tab: u64) {
     a.tab = tab
-    // Finding and replacing work on the text, which a page does not show.
-    if a.panel is .Find && a.docs[tab].reads() { a.panel = .None }
+    // A page can be searched but not changed.
+    if a.panel is .Find && a.replacing && a.docs[tab].reads() { a.panel = .None }
+    a.hot = .None
+    a.grab = .None
+    a.copied_ms = 0
     a.hits_tab = 9999
     a.blink = 0
 }
@@ -323,6 +372,49 @@ pub fn App.use_theme(mut a: App, i: u64) {
     a.theme = i
     a.theme_stamp = Stamp {}
     a.unkept = true
+    if a.follow { if a.system_dark { a.night = a.themes[i].name.clone() } else { a.day = a.themes[i].name.clone() } }
+}
+
+/// The light theme that belongs with a dark one, or the other way around.
+priv fn partner(name: str, dark: bool) -> str {
+    if name.starts_with("Aurora") { return if dark { "Aurora Light" } else { "Aurora" } }
+    if dark { DAY } else { NIGHT }
+}
+
+/// Uses the theme for light or dark. Returns true when that changed the theme.
+pub fn App.apply_system(mut a: App) -> bool {
+    // The rows of an open theme list show one theme at a time.
+    if !a.follow || a.panel is .Theme { return false }
+    let want = if a.system_dark { a.night.clone() } else { a.day.clone() }
+    if a.themes[a.theme].name == want { return false }
+    for i in 0..a.themes.len() {
+        if a.themes[i].name == want {
+            a.theme = i
+            a.theme_stamp = Stamp {}
+            return true
+        }
+    }
+    false
+}
+
+priv fn App.toggle_follow(mut a: App) {
+    a.follow = !a.follow
+    a.unkept = true
+    if !a.follow {
+        a.say("The theme stays the same when the system changes", false)
+        return
+    }
+    let now = a.themes[a.theme].name.clone()
+    let other = partner(now, a.themes[a.theme].dark)
+    if a.themes[a.theme].dark {
+        a.night = move now
+        a.day = move other
+    } else {
+        a.day = move now
+        a.night = move other
+    }
+    let _ = a.apply_system()
+    a.say("Light: ${a.day}. Dark: ${a.night}. A theme you choose is kept for the mode the system is in", false)
 }
 
 /// The value next to a row in the settings panel.
@@ -332,6 +424,8 @@ priv fn App.setting(a: App, c: Cmd) -> str {
         .PickFont => if a.face.is_empty() { "Standard" } else { a.face.clone() }
         .ZoomReset => "Now ${a.font} pt"
         .ToggleMinimap => if a.map { "On" } else { "Off" }
+        .FollowSystem => if a.follow { "On" } else { "Off" }
+        .MarkdownPage => if a.as_page { "On" } else { "Off" }
         _ => c.shown(mac()).1
     }
 }
@@ -461,8 +555,11 @@ priv fn App.toggle_page(mut a: App) {
         a.docs[t].page_from = .Some((a.docs[t].y / a.lh()).to_u64())
         a.docs[t].reading = true
         a.docs[t].page = Page {}
+        a.docs[t].mark = Pos {}
+        a.docs[t].spot = Pos {}
         a.panel = .None
         a.grab = .None
+        a.hits_tab = 9999
     }
 }
 
@@ -475,6 +572,8 @@ priv fn App.leave_page(mut a: App) {
     a.docs[t].page = Page {}
     a.docs[t].x = 0.0
     a.grab = .None
+    a.hot = .None
+    a.hits_tab = 9999
     a.scroll(line.to_f32() * a.lh(), true)
 }
 
@@ -482,7 +581,7 @@ priv fn App.leave_page(mut a: App) {
 pub fn App.page_old(a: App) -> bool {
     let t = a.tab
     if !a.docs[t].reads() { return false }
-    !a.docs[t].page.made || a.docs[t].page.rev != a.docs[t].buf.rev || a.docs[t].page.w != a.w || a.docs[t].page.size != a.font || a.docs[t].page.ratio != a.ratio
+    a.new_pics || !a.docs[t].page.made || a.docs[t].page.rev != a.docs[t].buf.rev || a.docs[t].page.w != a.w || a.docs[t].page.size != a.font || a.docs[t].page.ratio != a.ratio
 }
 
 pub fn App.set_page(mut a: App, blocks: Vec<Block>, move widths: Map<Word, f32>) {
@@ -498,14 +597,82 @@ pub fn App.set_page(mut a: App, blocks: Vec<Block>, move widths: Map<Word, f32>)
             }
         }
     }
-    a.docs[t].page = lay_page(blocks, move widths, a.ratio, a.w, a.font)
+    // A page that is made for the first time looks at every file again, in case a picture has changed.
+    let first = !a.docs[t].page.made
+    let srcs = pictures(blocks)
+    a.want.clear()
+    // The first one is last, because they are taken from the end.
+    for i in 0..srcs.len() {
+        let src = srcs[srcs.len() - 1 - i]
+        if a.pic_path(src) is .Some(path) {
+            let known = false
+            for p in a.pics { if p.path == path { known = true } }
+            if first || !known { a.want.push(move path) }
+        }
+    }
+    a.new_pics = false
+    let changed = first || a.docs[t].page.rev != a.docs[t].buf.rev
+    a.docs[t].page = lay_page(blocks, move widths, a.pic_sizes(srcs), a.ratio, a.w, a.font)
+    a.docs[t].page.srcs = move srcs
     a.docs[t].page.rev = a.docs[t].buf.rev
+    a.hits_tab = 9999
+    if changed {
+        let end = a.docs[t].page.end()
+        if end.before(a.docs[t].mark) || end.before(a.docs[t].spot) { a.docs[t].mark = end; a.docs[t].spot = end }
+    }
     a.docs[t].page_from = .None
     if from is .Some(line) {
         let y: f32 = 0.0
         for at in a.docs[t].page.lines { if at.0 <= line { y = at.1 } }
         a.scroll(if line == 0 && off < 0.0 { 0.0 } else { y + off }, true)
     }
+    if !a.docs[t].page_head.is_empty() {
+        let head = std.mem.replace(mut a.docs[t].page_head, "")
+        a.follow("#$head")
+        a.docs[t].y = a.docs[t].goal
+    }
+}
+
+/// The place in the text that is at the top of the window.
+priv fn App.page_top(a: App) -> Pos {
+    let t = a.tab
+    for p in a.docs[t].page.pieces { if p.row != NO_ROW && p.y >= a.docs[t].y { return Pos { line: p.row, col: p.from } } }
+    Pos {}
+}
+
+/// Selected text: on the page when that is what is shown, and otherwise in the file.
+pub fn App.sel(a: App) -> (Pos, Pos) {
+    let t = a.tab
+    if !a.docs[t].reads() { return a.docs[t].buf.sel() }
+    if a.docs[t].mark.before(a.docs[t].spot) { (a.docs[t].mark, a.docs[t].spot) } else { (a.docs[t].spot, a.docs[t].mark) }
+}
+
+/// Selects text on the page and brings it into view, below the search field.
+priv fn App.page_select(mut a: App, from: Pos, to: Pos) {
+    let t = a.tab
+    a.docs[t].mark = from
+    a.docs[t].spot = to
+    let y = a.docs[t].page.y_of(from)
+    let h = a.edit_h()
+    if y < a.docs[t].goal + 110.0 || y > a.docs[t].goal + h - a.lh() * 3.0 { a.scroll(y - h * 0.4, false) }
+}
+
+/// What the mouse is over at a point on the page.
+pub fn App.hot_at(a: App, x: f32, y: f32) -> Hot {
+    let t = a.tab
+    let at = y + a.docs[t].y
+    if !a.docs[t].reads() || a.on_bar(x) { return .None }
+    for c in a.docs[t].page.codes { if x >= c.x + c.w - COPY_W - 6.0 && x <= c.x + c.w && at >= c.y && at <= c.y + c.h && y >= a.copy_y(c) && y <= a.copy_y(c) + COPY_W { return .Link } }
+    if !a.link_at(x, y).is_empty() { return .Link }
+    for p in a.docs[t].page.pieces { if x >= p.x && x <= p.x + p.w && at >= p.y && at <= p.y + p.h { return .Text } }
+    .None
+}
+
+/// Top of a copy button in the window. It stays in view while its code does.
+pub fn App.copy_y(a: App, c: CodeBox) -> f32 {
+    let top = c.y - a.docs[a.tab].y + 5.0
+    let low = top + c.h - COPY_W - 10.0
+    std.num.max<f32>(std.num.min<f32>(std.num.max<f32>(top, 5.0), low), top)
 }
 
 /// The link at a point on the page.
@@ -513,6 +680,9 @@ priv fn App.link_at(a: App, x: f32, y: f32) -> str {
     let at = y + a.docs[a.tab].y
     for p in a.docs[a.tab].page.pieces {
         if !p.link.is_empty() && x >= p.x - 3.0 && x <= p.x + p.w + 3.0 && at >= p.y && at <= p.y + p.h { return p.link.clone() }
+    }
+    for p in a.docs[a.tab].page.spots {
+        if !p.link.is_empty() && x >= p.x && x <= p.x + p.w && at >= p.y && at <= p.y + p.h { return p.link.clone() }
     }
     ""
 }
@@ -523,8 +693,10 @@ pub fn App.follow(mut a: App, link: str) {
         return
     }
     let to: f32 = -1.0
-    for head in a.docs[a.tab].page.heads { if to < 0.0 && head.0 == link[1..].lower() { to = head.1 } }
-    if to >= 0.0 { a.scroll(to - 12.0, false) } else { a.say("There is no heading called ${link[1..]}", false) }
+    let name = plain_address(link[1..].clone()).lower()
+    if name.is_empty() || name == "top" { to = 0.0 }
+    for head in a.docs[a.tab].page.heads { if to < 0.0 && head.0 == name { to = head.1 } }
+    if to >= 0.0 { a.scroll(to - 12.0, false) } else { a.say("There is no heading called $name", false) }
 }
 
 priv fn App.page_key(mut a: App, key: ui.KeyIn, m: ui.Mods) {
@@ -600,6 +772,10 @@ pub fn App.tick(mut a: App, ms: u64) -> bool {
             live = true
         }
     }
+    if a.copied_ms > 0 {
+        a.copied_ms = if a.copied_ms > ms { a.copied_ms - ms } else { 0 }
+        if a.copied_ms == 0 { live = true }
+    }
     let held = a.near || a.grab is .Bar
     if held { a.bar_ms = BAR_MS } else if a.bar_ms > 0 {
         a.bar_ms = if a.bar_ms > ms { a.bar_ms - ms } else { 0 }
@@ -640,7 +816,8 @@ pub fn App.prepare(mut a: App) {
         if a.hits_tab != a.tab || a.hits_rev != a.docs[a.tab].buf.rev {
             a.hits_tab = a.tab
             a.hits_rev = a.docs[a.tab].buf.rev
-            match find_all(a.docs[a.tab].buf.lines, a.query) {
+            let found = if a.docs[a.tab].reads() { find_all(a.docs[a.tab].page.rows, a.query) } else { find_all(a.docs[a.tab].buf.lines, a.query) }
+            match move found {
                 .Ok(h) => {
                     a.hits = move h
                     a.bad_query = false
@@ -661,8 +838,9 @@ pub fn App.open_panel(mut a: App, p: Panel) {
     a.second = false
     a.pick = 0
     if p is .Find {
-        let (from, to) = a.docs[a.tab].buf.sel()
-        if from != to && from.line == to.line { a.input = Buffer.from_text(a.docs[a.tab].buf.slice(from, to)) } else { a.input = Buffer.from_text(a.query.text) }
+        let (from, to) = a.sel()
+        if a.docs[a.tab].reads() { a.replacing = false }
+        if from != to && from.line == to.line { a.input = Buffer.from_text(split_lines(a.chosen())[0]) } else { a.input = Buffer.from_text(a.query.text) }
         a.input.caret = a.input.end()
         a.search(false)
         return
@@ -725,7 +903,10 @@ priv fn App.search(mut a: App, jump: bool) {
     a.query.text = a.input.lines[0].clone()
     a.hits_tab = 9999
     a.prepare()
-    if jump { a.find_from(a.docs[a.tab].buf.sel().0, true) }
+    if jump {
+        let (from, to) = a.sel()
+        a.find_from(if from == to && a.docs[a.tab].reads() { a.page_top() } else { from }, true)
+    }
 }
 
 /// Goes to the first hit at or after `p`, or the last one before it.
@@ -739,6 +920,10 @@ priv fn App.find_from(mut a: App, p: Pos, ahead: bool) {
         for i in 0..n { if (Pos { line: a.hits[i].line, col: a.hits[i].lo }).before(p) { ix = i } }
     }
     let h = a.hits[ix]
+    if a.docs[a.tab].reads() {
+        a.page_select(Pos { line: h.line, col: h.lo }, Pos { line: h.line, col: h.hi })
+        return
+    }
     a.docs[a.tab].buf.go(Pos { line: h.line, col: h.hi }, false)
     a.docs[a.tab].buf.anchor = Pos { line: h.line, col: h.lo }
     a.reveal(true)
@@ -746,7 +931,7 @@ priv fn App.find_from(mut a: App, p: Pos, ahead: bool) {
 
 /// Number of the hit that is selected, counted from 1.
 pub fn App.hit_no(a: App) -> u64 {
-    let (from, to) = a.docs[a.tab].buf.sel()
+    let (from, to) = a.sel()
     for i in 0..a.hits.len() {
         let h = a.hits[i]
         if h.line == from.line && h.lo == from.col && h.line == to.line && h.hi == to.col { return i + 1 }
@@ -894,10 +1079,6 @@ pub fn App.run(mut a: App, c: Cmd) {
     let compare = false
     let follow = true
     if a.docs[t].reads() && !c.on_page() {
-        if c is .Copy || c is .SelectAll || c is .Cut {
-            a.say("Press Escape to go to the text, where you can copy", false)
-            return
-        }
         a.leave_page()
     }
     match c {
@@ -922,9 +1103,14 @@ pub fn App.run(mut a: App, c: Cmd) {
             if !a.docs[t].buf.redo_step() { a.say("Nothing to redo", false) }
         }
         .Copy => a.take(false)
-        .Cut => a.take(true)
+        .Cut => a.take(!a.docs[t].reads())
         .Paste => a.fx.push(.Paste)
         .SelectAll => {
+            if a.docs[t].reads() {
+                a.docs[t].mark = Pos {}
+                a.docs[t].spot = a.docs[t].page.end()
+                return
+            }
             a.docs[t].buf.anchor = Pos {}
             a.docs[t].buf.caret = a.docs[t].buf.end()
             follow = false
@@ -941,12 +1127,12 @@ pub fn App.run(mut a: App, c: Cmd) {
         }
         .FindNext => {
             a.prepare()
-            a.find_from(a.docs[t].buf.sel().1, true)
+            a.find_from(a.sel().1, true)
             follow = false
         }
         .FindPrev => {
             a.prepare()
-            a.find_from(a.docs[t].buf.sel().0, false)
+            a.find_from(a.sel().0, false)
             follow = false
         }
         .GoTo => a.open_panel(.GoTo)
@@ -986,6 +1172,12 @@ pub fn App.run(mut a: App, c: Cmd) {
             a.map = !a.map
             a.unkept = true
         }
+        .FollowSystem => a.toggle_follow()
+        .MarkdownPage => {
+            a.as_page = !a.as_page
+            a.unkept = true
+            a.say(if a.as_page { "Markdown files open as pages" } else { "Markdown files open as text" }, false)
+        }
         .Settings => a.open_panel(.Settings)
         .PickTheme => a.fx.push(.Themes)
         .PickFont => a.fx.push(.Fonts)
@@ -1022,12 +1214,16 @@ pub fn App.run(mut a: App, c: Cmd) {
 
 /// Searches for the selection or the word at the caret, without opening the find bar.
 priv fn App.find_word(mut a: App) {
-    let (from, to) = if a.docs[a.tab].buf.has_sel() { a.docs[a.tab].buf.sel() } else { a.docs[a.tab].buf.word_at(a.docs[a.tab].buf.caret) }
+    let (from, to) = if a.docs[a.tab].reads() { a.sel() } else if a.docs[a.tab].buf.has_sel() { a.docs[a.tab].buf.sel() } else { a.docs[a.tab].buf.word_at(a.docs[a.tab].buf.caret) }
+    if !a.docs[a.tab].reads() && from.line == to.line && from != to {
+        a.docs[a.tab].buf.go(to, false)
+        a.docs[a.tab].buf.anchor = from
+    }
     if from == to || from.line != to.line {
-        a.say("Put the caret in a word first", false)
+        a.say(if a.docs[a.tab].reads() { "Select a word first" } else { "Put the caret in a word first" }, false)
         return
     }
-    a.query = Query { text: a.docs[a.tab].buf.slice(from, to), case: a.query.case }
+    a.query = Query { text: a.chosen(), case: a.query.case }
     a.hits_tab = 9999
     a.prepare()
     a.find_from(to, true)
@@ -1041,8 +1237,19 @@ priv fn App.zoom(mut a: App, by: f32) {
     a.unkept = true
 }
 
+/// The selected text.
+priv fn App.chosen(a: App) -> str {
+    let (from, to) = a.sel()
+    if a.docs[a.tab].reads() { a.docs[a.tab].page.slice(from, to) } else { a.docs[a.tab].buf.slice(from, to) }
+}
+
 /// Copies the selection, or the whole line when nothing is selected.
 priv fn App.take(mut a: App, cut: bool) {
+    if a.docs[a.tab].reads() {
+        let text = a.chosen()
+        if text.is_empty() { a.say("Select text with the mouse first", false) } else { a.fx.push(.Copy { text }) }
+        return
+    }
     let b = a.docs[a.tab].buf.caret
     if a.docs[a.tab].buf.has_sel() {
         let (from, to) = a.docs[a.tab].buf.sel()
@@ -1235,6 +1442,16 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.reveal(false)
         }
         .Down { x, y, clicks, shift } => a.press(x, y, clicks, shift)
+        .Middle { x, y } => if a.docs[a.tab].reads() {
+            let link = a.link_at(x, y)
+            if !link.is_empty() { a.follow(link) }
+        }
+        .Hover(hot) => a.hot = hot
+        .CopyCode(i) => if i < a.docs[a.tab].page.codes.len() {
+            a.fx.push(.Copy { text: a.docs[a.tab].page.codes[i].text.clone() })
+            a.copied = i
+            a.copied_ms = 2000
+        }
         .Drag { x, y } => match a.grab {
             .Text => {
                 let p = a.at(x, y)
@@ -1243,11 +1460,23 @@ pub fn App.update(mut a: App, move msg: Msg) {
                 a.docs[a.tab].buf.anchor = b
                 a.reveal(false)
             }
+            .Page => {
+                let t = a.tab
+                a.docs[t].spot = a.docs[t].page.at(x, y + a.docs[t].y)
+                if a.docs[t].spot != a.docs[t].mark { a.link = "" }
+                // The page follows when the mouse goes outside it.
+                if y < 0.0 { a.scroll(a.docs[t].goal + y, false) }
+                if y > a.edit_h() { a.scroll(a.docs[t].goal + y - a.edit_h(), false) }
+            }
             .Map => a.map_jump(y)
             .Bar => a.bar_jump(y)
             .None => ()
         }
-        .Release => a.grab = .None
+        .Release => {
+            a.grab = .None
+            let link = std.mem.replace(mut a.link, "")
+            if !link.is_empty() && a.docs[a.tab].reads() { a.follow(link) }
+        }
         .Near(on) => {
             a.near = on
             if on { a.bar_ms = BAR_MS }
@@ -1292,8 +1521,21 @@ priv fn App.press(mut a: App, x: f32, y: f32, clicks: u32, shift: bool) {
         return
     }
     if a.docs[a.tab].reads() {
-        let link = a.link_at(x, y)
-        if !link.is_empty() { a.follow(link) }
+        let t = a.tab
+        let p = a.docs[t].page.at(x, y + a.docs[t].y)
+        a.link = if clicks == 1 && !shift { a.link_at(x, y) } else { "" }
+        if clicks == 2 {
+            let (from, to) = a.docs[t].page.word_at(p)
+            a.docs[t].mark = from
+            a.docs[t].spot = to
+        } else if clicks == 3 && p.line < a.docs[t].page.rows.len() {
+            a.docs[t].mark = Pos { line: p.line, col: 0 }
+            a.docs[t].spot = Pos { line: p.line, col: a.docs[t].page.rows[p.line].len() }
+        } else {
+            a.grab = .Page
+            if !shift { a.docs[t].mark = p }
+            a.docs[t].spot = p
+        }
         return
     }
     if a.map_w() > 0.0 && x >= a.w - a.map_w() {

@@ -24,7 +24,13 @@ This is an early version, and Blood is itself a pre-release. Keep backups of imp
 
 ## Markdown
 
-Choose **Show page** at the bottom of the window, or press Ctrl+Shift+V (⇧⌘V on a Mac), to read a Markdown file as a page. Links open in the browser, and links to other files open in a tab. Escape goes back to the text. Pictures are shown by their name.
+A Markdown file opens as a page that is easy to read. Press Escape to edit the text, and Ctrl+Shift+V (⇧⌘V on a Mac) to go back to the page. To open these files as text instead, turn off **Open Markdown files as pages** in the settings.
+
+- Shows headings, lists, tables, quotes, code and pictures from your own files.
+- Links open in the browser, and links to other files open in a tab.
+- You can search the page, and select and copy from it. Every code block has a button that copies the code.
+- When another program changes the file, the page changes too.
+- The themes Aurora and Aurora Light have moving northern lights behind the page.
 
 ## Default app
 
@@ -50,7 +56,8 @@ Undo takes a format back in one step.
 Open the settings with Ctrl+Comma, or ⌘Comma on a Mac. The app remembers what you choose.
 
 - **Font:** choose any installed font with fixed width. To use a font file that is not installed, write its path as `font` in the settings file.
-- **Theme:** choose Kvasir Dark, Kvasir Light, Aurora, Aquilora, Claude or Codex, or make your own. The list shows each theme as you move through it.
+- **Theme:** choose Kvasir Dark, Kvasir Light, Aurora, Aurora Light, Aquilora, Claude or Codex, or make your own. The list shows each theme as you move through it.
+- **Light and dark:** Kvasir can follow the light or dark mode of the computer, with one theme for each.
 - **Make a theme with an AI:** choose **Copy theme instructions for an AI**, paste the text to an AI and write what you want. Copy the answer and choose **Add theme from clipboard**. Kvasir tells you if a text colour is hard to read.
 - **Edit a theme yourself:** choose **Edit this theme as a file**. The colours change when you save.
 
@@ -86,7 +93,9 @@ Settings and themes are JSON files in `%APPDATA%\Kvasir` on Windows and `~/Libra
 ## Limits
 
 - No word wrap, multiple cursors, bookmarks, plugins or restored sessions.
-- On Windows, each start opens its own window. You can drop files on the window.
+- On Windows, files you open go to the window that is already open. Starting Kvasir without a file opens a new window.
+- Pages show pictures in PNG, JPEG, GIF, WebP, BMP and SVG. Pictures from the web are shown by their name, and HTML in the file is left out.
+- Markdown files over 5 MB open as text.
 - On a Mac, drop files on the Dock icon.
 - Files over 64 MB and binary files are refused.
 - Screen readers get little information about the text area.

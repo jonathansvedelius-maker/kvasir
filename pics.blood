@@ -1,0 +1,200 @@
+/// Pictures on Markdown pages. The files are not trusted: only pictures close to the text are read,
+/// never one from the network, and every size has a limit.
+namespace kvasir
+
+/// The largest file and the most pixels that are read for one picture.
+priv const PIC_BYTES: u64 = 52_428_800
+priv const PIC_PIXELS: u64 = 50_000_000
+/// Pictures are kept at most this large. That is enough for the widest page on a sharp screen.
+priv const PIC_W: u64 = 1520
+priv const PIC_H: u64 = 8000
+/// How much all pictures together may take.
+pub const PICS_BYTES: u64 = 268_435_456
+
+/// A picture that has been read. `id` is missing when it could not be.
+pub struct Pic { path: str, stamp: Stamp, w: f32 = 0.0, h: f32 = 0.0, bytes: u64 = 0, id: Option<ui.ImageId> = .None }
+
+/// Pixels to show, and the size that the picture asks for.
+pub struct Raw { w: u64, h: u64, pixels: Vec<u8>, show_w: f32, show_h: f32 }
+
+/// True when the path from the folder of `from` to `path` goes through a link. A link can lead to
+/// another computer, and following one because of a text is not safe.
+pub fn through_link(from: str, path: str) -> bool needs { std.sys.Fs } {
+    let a: [u8] = from
+    let s: [u8] = path
+    let same: u64 = 0
+    let i: u64 = 0
+    while i < a.len() && i < s.len() && a[i] == s[i] {
+        i += 1
+        if s[i - 1] == '/' || s[i - 1] == '\\' { same = i }
+    }
+    for k in same + 1..s.len() + 1 {
+        if k < s.len() && s[k] != '/' && s[k] != '\\' { continue }
+        let .Some(st) = (try std.sys.Fs.stat(path[..k])).ok() else { return false }
+        if st.kind is .Symlink { return true }
+    }
+    false
+}
+
+/// A number of two bytes. `small` has the lowest byte first.
+priv fn two(t: [u8], at: u64, small: bool) -> u64 {
+    if at + 2 > t.len() { return 0 }
+    if small { t[at].to_u64() + t[at + 1].to_u64() * 256 } else { t[at].to_u64() * 256 + t[at + 1].to_u64() }
+}
+
+/// Which way up a photo is, from 1 to 8, the way cameras write it in JPEG files.
+priv fn turned(s: [u8]) -> u64 {
+    if s.len() < 4 || s[0] != 0xFF || s[1] != 0xD8 { return 1 }
+    let i: u64 = 2
+    while i + 10 < s.len() && s[i] == 0xFF && s[i + 1] != 0xDA {
+        let n = s[i + 2].to_u64() * 256 + s[i + 3].to_u64()
+        if n < 2 { return 1 }
+        if s[i + 1] == 0xE1 && n >= 16 && i + 2 + n <= s.len() && s[i + 4] == 'E' && s[i + 5] == 'x' && s[i + 6] == 'i' && s[i + 7] == 'f' {
+            let t = s[i + 10..i + 2 + n]
+            let small = t[0] == 'I'
+            let at = if small { two(t, 4, small) + two(t, 6, small) * 65536 } else { two(t, 4, small) * 65536 + two(t, 6, small) }
+            for k in 0..std.num.min<u64>(two(t, at, small), 100) {
+                let e = at + 2 + k * 12
+                if two(t, e, small) == 0x0112 {
+                    let v = two(t, e + 8, small)
+                    return if v >= 1 && v <= 8 { v } else { 1 }
+                }
+            }
+            return 1
+        }
+        i += 2 + n
+    }
+    1
+}
+
+/// Turns the pixels the right way up.
+priv fn upright(w: u64, h: u64, pixels: Vec<u8>, way: u64) -> (u64, u64, Vec<u8>) {
+    let side = way >= 5
+    let (nw, nh) = if side { (h, w) } else { (w, h) }
+    let out: Vec<u8> = []
+    out.reserve(pixels.len())
+    for y in 0..nh { for x in 0..nw {
+        let (a, b) = match way {
+            2 => (w - 1 - x, y)
+            3 => (w - 1 - x, h - 1 - y)
+            4 => (x, h - 1 - y)
+            5 => (y, x)
+            6 => (y, h - 1 - x)
+            7 => (w - 1 - y, h - 1 - x)
+            8 => (w - 1 - y, x)
+            _ => (x, y)
+        }
+        let at = (b * w + a) * 4
+        for k in 0..4u64 { out.push(pixels[at + k]) }
+    } }
+    (nw, nh, out)
+}
+
+/// The size that fits within the limits, with the same shape.
+priv fn fit(w: u64, h: u64, scale: f32) -> (u64, u64) {
+    let by = std.num.min<f32>(std.num.min<f32>(PIC_W.to_f32() / w.to_f32(), PIC_H.to_f32() / h.to_f32()), scale)
+    (std.num.max<u64>(std.f32.round(w.to_f32() * by).to_u64(), 1), std.num.max<u64>(std.f32.round(h.to_f32() * by).to_u64(), 1))
+}
+
+/// Reads PNG, JPEG, GIF, WebP, BMP and SVG. Everything else, and what is too large, gives nothing.
+pub fn read_pic(path: str) -> Option<Raw> needs { std.sys.Fs } {
+    let .Some(s) = (try std.sys.Fs.stat(path)).ok() else { return .None }
+    if !(s.kind is .File) || s.len == 0 || s.len > PIC_BYTES { return .None }
+    let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return .None }
+    if path.lower().ends_with(".svg") {
+        let .Some(own) = (try svg.render(bytes, 0, 0)).ok() else { return .None }
+        if own.width == 0 || own.height == 0 { return .None }
+        // Drawn at twice its size, so that it is sharp on every screen.
+        let (w, h) = fit(own.width, own.height, 2.0)
+        let .Some(big) = (try svg.render(bytes, w, h)).ok() else { return .None }
+        return .Some(Raw { w: big.width, h: big.height, show_w: own.width.to_f32(), show_h: own.height.to_f32(), pixels: big.pixels.clone() })
+    }
+    let .Some(got) = (try image.decode(bytes, image.Caps { max_pixels: PIC_PIXELS })).ok() else { return .None }
+    if got.w == 0 || got.h == 0 { return .None }
+    let way = turned(bytes)
+    let (sw, sh) = if way >= 5 { (got.h.to_f32(), got.w.to_f32()) } else { (got.w.to_f32(), got.h.to_f32()) }
+    let (w, h) = fit(got.w.to_u64(), got.h.to_u64(), 1.0)
+    if w < got.w.to_u64() {
+        let .Some(less) = (try image.resize(got, w.to_u32(), h.to_u32())).ok() else { return .None }
+        got = move less
+    }
+    let (nw, nh, pixels) = if way > 1 { upright(got.w.to_u64(), got.h.to_u64(), got.pixels, way) } else { (got.w.to_u64(), got.h.to_u64(), got.pixels.clone()) }
+    .Some(Raw { w: nw, h: nh, pixels, show_w: sw, show_h: sh })
+}
+
+/// The file for a picture on a page, or nothing for addresses that are not followed.
+pub fn App.pic_path(a: App, src: str) -> Option<str> { near_path(a.docs[a.tab].path, src) }
+
+/// The sizes of the pictures that can be shown, by their address in the text.
+pub fn App.pic_sizes(a: App, srcs: Vec<str>) -> Map<str, (f32, f32)> {
+    let out = Map.new<str, (f32, f32)>()
+    for src in srcs {
+        let .Some(path) = a.pic_path(src) else { continue }
+        for p in a.pics { if p.path == path && p.id is .Some(_) { out.insert(src.clone(), (p.w, p.h)) } }
+    }
+    out
+}
+
+priv fn add_pictures(bits: Vec<Bit>, mut seen: Map<str, bool>) { for b in bits { if !b.pic.is_empty() { seen.insert(b.pic.clone(), true) } } }
+
+/// Every address of a picture in the text, once each.
+pub fn pictures(blocks: Vec<Block>) -> Vec<str> {
+    let seen = Map.new<str, bool>()
+    for b in blocks {
+        add_pictures(b.bits, mut seen)
+        for row in b.rows { for c in row { add_pictures(c, mut seen) } }
+    }
+    seen.keys()
+}
+
+/// The picture to draw for an address in the text.
+pub fn App.picture(a: App, src: str) -> Option<ui.ImageId> {
+    let .Some(path) = a.pic_path(src) else { return .None }
+    for p in a.pics { if p.path == path { return p.id } }
+    .None
+}
+
+/// Reads the pictures that are waiting, for at most `ms`. The rest come later, so that the app never stands still.
+pub fn App.read_pics(mut a: App, mut sh: ui.Window, ms: u64) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    if a.want.is_empty() { return }
+    let start = std.sys.Clock.now()
+    let from = a.docs[a.tab].path.clone()
+    while !a.want.is_empty() && std.sys.Clock.now() - start < ms * 1_000_000 {
+        let path = (try a.want.pop()).ok().unwrap_or("")
+        // Checked first, because even looking at a file through a link can reach another computer.
+        let safe = !through_link(from, path)
+        let now = if safe { stamp(path).unwrap_or(no_stamp()) } else { no_stamp() }
+        let old: Option<u64> = .None
+        let used: u64 = 0
+        for i in 0..a.pics.len() { if a.pics[i].path == path { old = .Some(i) } else { used += a.pics[i].bytes } }
+        if old is .Some(i) {
+            if a.pics[i].stamp == now { continue }
+            if a.pics[i].id is .Some(id) { sh.release_image(id) }
+            let _ = (try a.pics.remove(i)).ok()
+        }
+        let pic = Pic { path: path.clone(), stamp: now }
+        if now != no_stamp() && used < PICS_BYTES {
+            if read_pic(path) is .Some(raw) {
+                pic.w = raw.show_w
+                pic.h = raw.show_h
+                pic.bytes = raw.pixels.len()
+                pic.id = .Some(sh.upload_image(raw.pixels, raw.w, raw.h))
+            }
+        }
+        a.new_pics = a.new_pics || pic.id is .Some(_) || old is .Some(_)
+        a.pics.push(move pic)
+    }
+}
+
+/// Lets go of pictures that no open page uses.
+pub fn App.drop_pics(mut a: App, mut sh: ui.Window) needs { ui.WindowHost } {
+    if a.pics.is_empty() || !a.want.is_empty() { return }
+    let used = Map.new<str, bool>()
+    for d in a.docs { for src in d.page.srcs { if near_path(d.path, src) is .Some(path) { used.insert(move path, true) } } }
+    let i: u64 = 0
+    while i < a.pics.len() {
+        if used.contains(a.pics[i].path) { i += 1; continue }
+        if a.pics[i].id is .Some(id) { sh.release_image(id) }
+        let _ = (try a.pics.remove(i)).ok()
+    }
+}

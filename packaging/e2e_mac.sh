@@ -85,7 +85,6 @@ echo "ok   a trackpad scrolls down although it also moves sideways"
 printf '# Kvasir\n\nText with **bold**, *slanted* and `code`.\n\n- [x] done\n- a [link](https://example.com)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n' > "$d/note.md"
 open -a "$app" "$d/note.md"
 until_title "note.md - Kvasir" "a Markdown file opens"
-press 'keystroke "v" using {command down, shift down}'
 sleep 1
 screencapture -x "$out/mac-page.png" || true
 press 'keystroke "x"'

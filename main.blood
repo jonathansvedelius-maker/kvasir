@@ -9,12 +9,25 @@ extern service FileSys {
     fn fonts(mut out: [u8]) -> u64 = "kvasir_fonts"
     /// Asks the system to open code files in this app. 1 starts it, 0 asks how it went. Zero is not done yet.
     fn make_default(start: u64) -> u64 = "kvasir_make_default"
+    /// How the system is set: `DARK`, `STILL` and `AWAY` added together.
+    fn system() -> u64 = "kvasir_system"
+    /// Gives files, one path on each line, to a Kvasir that is already open with the same settings folder.
+    /// Returns 1 when it took them.
+    fn hand_over(home: [u8], files: [u8]) -> u64 = "kvasir_hand_over"
 }
 
+/// The system uses dark colours, has animations turned off, or does not show the window.
+priv const DARK: u64 = 1
+priv const STILL: u64 = 2
+priv const AWAY: u64 = 4
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+    let home = settings_home()
+    provide { FileSys } { if FileSys.hand_over(std.bytes.of_str(home), std.bytes.of_str(join_lines(std.os.args()))) == 1 { return 0 } }
     let files = Early.start(std.os.args())
     let a = App.new()
-    a.home = settings_home()
+    a.home = move home
+    provide { FileSys } { a.system_dark = FileSys.system() & DARK != 0 }
     a.load_settings()
     provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, FileSys } { run_window(move a, move files) }
 }
@@ -45,7 +58,7 @@ priv fn Early.finish(move e: Early) -> Vec<Loaded> {
     }
 }
 
-priv fn frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App, active: bool) -> bool needs { ui.WindowHost } {
+priv fn frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App, active: bool) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
     let vp = w.vp()
     if vp.w != a.w || vp.h != a.h {
         a.w = vp.w
@@ -56,6 +69,13 @@ priv fn frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App, active: bool)
         a.make_page(sh)
         w.invalidate()
     }
+    if !a.want.is_empty() {
+        a.read_pics(mut sh, 60)
+        if a.page_old() {
+            a.make_page(sh)
+            w.invalidate()
+        }
+    }
     a.prepare()
     let kind = w.step_host_with(a, mut sh, draw)
     let now = w.wants_frame()
@@ -64,13 +84,18 @@ priv fn frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App, active: bool)
 }
 
 /// Measures the words of a Markdown page and gives everything its place.
-priv fn App.make_page(mut a: App, sh: ui.Window) needs { ui.WindowHost } {
+pub fn App.make_page(mut a: App, sh: ui.Window) needs { ui.WindowHost } {
     let blocks = read_page(a.docs[a.tab].buf.lines)
     let widths = page_words(blocks, a.font)
     let words: Vec<Word> = []
     for k in widths.keys() { words.push(k.clone()) }
     for k in move words {
+        if a.glyphs.get_cloned(k) is .Some(known) {
+            widths.insert(move k, known)
+            continue
+        }
         let w = sh.measure_text(k.text, k.cents.to_f32() / 100.0, k.face, "")
+        if next_char(k.text, 0) == k.text.len() { a.glyphs.insert(k.clone(), w) }
         widths.insert(move k, w)
     }
     a.set_page(blocks, move widths)
@@ -144,6 +169,9 @@ fn run_window(move a: App, move files: Early) -> u8 needs { FileSys, ui.WindowHo
     let dropped: [u8; 4096] = [0; 4096]
     let names: [u8; 32768] = [0; 32768]
     let asking = false
+    let system: u64 = if a.system_dark { DARK } else { 0 }
+    let pointer = Hot.None
+    if a.light_sky(mut sh, 0, true) { w.invalidate() }
     loop {
         loop {
             let n = FileSys.next(mut dropped)
@@ -168,7 +196,7 @@ fn run_window(move a: App, move files: Early) -> u8 needs { FileSys, ui.WindowHo
             dark = a.is_dark()
             let _ = sh.set_theme(if dark { .Dark } else { .Light })
         }
-        let wait: u64 = if a.moving() || active { 4 } else { 50 }
+        let wait: u64 = if a.moving() || active || !a.want.is_empty() { 4 } else { 50 }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
         let open = sh.poll_inputs_with(wait, mut into, mut w, mut a, ui.OutlineText {}, draw, on)
         if !open {
@@ -178,9 +206,14 @@ fn run_window(move a: App, move files: Early) -> u8 needs { FileSys, ui.WindowHo
         }
         let now = std.sys.Clock.now()
         if a.tick((now - last) / 1_000_000) { w.invalidate() }
+        if a.light_sky(mut sh, (now - last) / 1_000_000, system & (STILL | AWAY) != 0) { w.invalidate() }
         last = now
-        if now - looked > 1_500_000_000 {
+        if now - looked > 500_000_000 {
             looked = now
+            system = FileSys.system()
+            a.system_dark = system & DARK != 0
+            if a.apply_system() { w.invalidate() }
+            a.drop_pics(mut sh)
             a.check_disk()
             if a.check_settings() { w.invalidate() }
             if a.note_ms > 0 { w.invalidate() }
@@ -188,7 +221,10 @@ fn run_window(move a: App, move files: Early) -> u8 needs { FileSys, ui.WindowHo
         while !a.fx.is_empty() {
             let todo = std.mem.replace(mut a.fx, Vec.new<Fx>())
             for fx in move todo { match fx {
-                .Copy { text } => if !sh.clipboard_write(text) { a.say("The clipboard is busy. Try again", true) }
+                .Copy { text } => if !sh.clipboard_write(text) {
+                    a.copied_ms = 0
+                    a.say("The clipboard is busy. Try again", true)
+                }
                 .Paste => if sh.clipboard_read() is .Some(text) { a.paste(text) }
                 .Quit => {
                     a.finish_settings()
@@ -210,6 +246,10 @@ fn run_window(move a: App, move files: Early) -> u8 needs { FileSys, ui.WindowHo
                 _ => a.perform(fx)
             } }
             w.invalidate()
+        }
+        if a.hot != pointer {
+            pointer = a.hot
+            let _ = sh.set_cursor(match pointer { .None => .Default, .Text => .Text, .Link => .Pointer })
         }
         let want = a.face_now()
         if want != face {

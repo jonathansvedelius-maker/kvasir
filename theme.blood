@@ -118,6 +118,8 @@ pub struct Theme {
     name: str
     dark: bool
     look: Look
+    /// Northern lights behind Markdown pages, with colours of their own for headings.
+    sky: bool = false
     /// Empty for the themes that come with the app.
     file: str = ""
 }
@@ -127,7 +129,7 @@ pub fn own_themes() -> Vec<Theme> {
         Theme { name: "Kvasir Dark", dark: true, look: look(true) }
         Theme { name: "Kvasir Light", dark: false, look: look(false) }
         // The T3 Code themes with the same names.
-        own("Aurora", true, [
+        sky_theme("Aurora", true, [
             0x131A2B, 0x0D1220, 0x1D273B, 0x26314A, 0x182134, 0xF5F8FD, 0xB4BED2, 0x66738F, 0x5CCBD4, 0x20394A, 0xE3A0D2, 0x127680
             0xB38CFF, 0x62E6C3, 0xFF8FD8, 0x3FDDF0, 0x8CEB96, 0x55BFFF, 0x8A96AF, 0xB3BED3, 0xD8C2FF, 0x62E6C3, 0xFF8FD8
         ])
@@ -145,6 +147,10 @@ pub fn own_themes() -> Vec<Theme> {
             0x181818, 0x111111, 0x262626, 0x303030, 0x202020, 0xFFFFFF, 0xA3A3A3, 0x737373, 0x339CFF, 0x19283C, 0xFFA359, 0x339CFF
             0xFF678D, 0x5ECC71, 0x68CDF2, 0xD568EA, 0x9D6AFB, 0xFF855E, 0x858585, 0xA3A3A3, 0xFFA359, 0x40C977, 0xFA423E
         ])
+        sky_theme("Aurora Light", false, [
+            0xEBEFF5, 0xDCE2EB, 0xF6F8FB, 0xCBD3DF, 0xE3E8F0, 0x141A26, 0x3B4558, 0x66738A, 0x127680, 0xA9DDD2, 0x7A5200, 0x127680
+            0x6A4BB0, 0x256B43, 0x9A3F86, 0xB03425, 0x0E656E, 0x3857AD, 0x566175, 0x566175, 0x3D2F5C, 0x256B43, 0xB03425
+        ])
     ]
 }
 
@@ -153,6 +159,59 @@ priv fn own(name: str, dark: bool, colors: [u32; 23]) -> Theme {
     let l = look(dark)
     for i in 0..PARTS { l.set(i, colors[i]) }
     Theme { name: name.clone(), dark, look: l }
+}
+
+priv fn sky_theme(name: str, dark: bool, colors: [u32; 23]) -> Theme {
+    let t = own(name, dark, colors)
+    t.sky = true
+    t
+}
+
+/// The colours that only a page has.
+@derive(Copy)
+pub struct Inks {
+    heads: [u32; 6], bold: u32, slant: u32, code: u32, quote: u32
+    /// Text and background of the first row of a table, and the background of every other row.
+    top: u32, top_back: u32, stripe: u32
+    /// Search hits, and the one that is chosen.
+    hit: u32, hit_now: u32
+}
+
+/// A colour between two others. 0 is the first and 1 the second.
+pub fn mix(a: u32, b: u32, part: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let x = ((a >> shift) & 255).to_f32()
+        let y = ((b >> shift) & 255).to_f32()
+        out = out | (std.f32.round(x + (y - x) * part).to_u32() << shift)
+    }
+    out
+}
+
+pub fn Theme.inks(t: Theme) -> Inks {
+    let l = t.look
+    if !t.sky {
+        return Inks {
+            heads: [l.text, l.text, l.text, l.text, l.text, l.soft], bold: l.text, slant: l.text, code: l.text, quote: mix(l.bg, l.accent, 0.6)
+            top: l.text, top_back: l.row, stripe: mix(l.bg, l.row, 0.5), hit: mix(l.bg, l.warn, if t.dark { 0.22 } else { 0.3 }), hit_now: mix(l.bg, l.warn, if t.dark { 0.5 } else { 0.6 })
+        }
+    }
+    if t.dark {
+        Inks {
+            heads: [0x6FE0CB, 0x7FD3A3, 0xB39AF0, 0xE59AD3, 0xD5DDEB, 0xA9B4C9], bold: 0xFFFFFF, slant: 0xCBB8F5, code: 0xE2A6EE, quote: 0x1D8F7C
+            top: 0x8FE3D6, top_back: mix(l.bg, 0x5CCBD4, 0.1), stripe: mix(l.bg, 0xFFFFFF, 0.025), hit: 0x1B5F5C, hit_now: 0x7D5A1E
+        }
+    } else {
+        Inks {
+            heads: [0x0F7A6C, 0x2C7A4E, 0x6A4BB0, 0x9A3F86, 0x141A26, 0x3B4558], bold: 0x0B1220, slant: 0x5A4296, code: 0x8A3F9E, quote: 0x6FCAB8
+            top: 0x0D626A, top_back: mix(l.bg, 0x178A94, 0.12), stripe: mix(l.bg, 0x178A94, 0.04), hit: 0xA9DDD2, hit_now: 0xE5BD7C
+        }
+    }
+}
+
+/// The colour of a large heading, which goes from one to the next along its width.
+pub fn Inks.along(k: Inks, part: f32) -> u32 {
+    if part < 0.45 { mix(k.heads[0], k.heads[1], part / 0.45) } else { mix(k.heads[1], k.heads[2], std.num.min<f32>((part - 0.45) / 0.55, 1.0)) }
 }
 
 priv fn hex(c: u32) -> str {
@@ -178,7 +237,7 @@ pub fn parse_color(text: str) -> Option<u32> {
 }
 
 pub fn Theme.to_json(t: Theme) -> str {
-    let out = "{\n  \"name\": ${std.json.encode(t.name)},\n  \"type\": \"${if t.dark { "dark" } else { "light" }}\",\n  \"colors\": {\n"
+    let out = "{\n  \"name\": ${std.json.encode(t.name)},\n  \"type\": \"${if t.dark { "dark" } else { "light" }}\",\n${if t.sky { "  \"northernLights\": true,\n" } else { "" }}  \"colors\": {\n"
     for i in 0..PARTS { out.push("    \"${part(i).0}\": \"${hex(t.look.get(i))}\"${if i + 1 < PARTS { "," } else { "" }}\n") }
     out.push("  }\n}\n")
     out
@@ -201,7 +260,8 @@ pub fn parse_theme(text: str) -> Result<Theme, str> {
         for b in std.bytes.of_str(name) { if b < 32 { return .Err("The name of the theme has characters that cannot be used") } }
         let kind = c.str_or("type", "dark")?
         if kind != "dark" && kind != "light" { return .Err("\"type\" must be \"dark\" or \"light\"") }
-        let t = Theme { name, dark: kind == "dark", look: look(kind == "dark") }
+        let sky = c.bool_or("northernLights", false)?
+        let t = Theme { name, dark: kind == "dark", look: look(kind == "dark"), sky }
         let .Some(colors) = c.opt_field("colors")? else { return .Err("The theme has no \"colors\"") }
         let button = false
         let used: u64 = 0
@@ -263,7 +323,10 @@ pub fn darker(c: u32) -> u32 {
 }
 
 /// Everything an AI needs to make a theme. The user writes the wish at the end.
-pub fn theme_guide(t: Theme) -> str {
+pub fn theme_guide(now: Theme) -> str {
+    // The northern lights only suit the colours they were made for.
+    let t = now.clone()
+    t.sky = false
     let out = "Make a colour theme for the code editor Kvasir.\n\nAnswer with one JSON object in a code block, in the format of the example below. I copy your answer and choose \"Add theme from clipboard\" in Kvasir.\n\nRules:\n- \"name\" is a short name for the theme, at most 60 characters.\n- \"type\" is \"dark\" or \"light\" and must match the background.\n- Every colour is written as #RRGGBB. No transparency, colour names or comments.\n- Include all $PARTS colours, with exactly these keys.\n- text, dimText, warning, and every colour from keyword to removed need a contrast of at least 4.5:1 against background.\n- text also needs a contrast of at least 4.5:1 against panels, selection and currentLine.\n- keyword, string, number, type, function, property, comment and variable must be easy to tell apart.\n\nWhat each colour is for:\n"
     for i in 0..PARTS {
         let (name, use_for) = part(i)

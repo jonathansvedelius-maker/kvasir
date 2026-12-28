@@ -2,6 +2,8 @@
 namespace kvasir
 
 pub const MAX_FILE: u64 = 67_108_864
+/// A larger Markdown file opens as text, because a page of it takes a while to make.
+pub const PAGE_FILE: u64 = 5_242_880
 
 priv fn same_path(a: str, b: str) -> bool { a.lower().replace("/", "\\") == b.lower().replace("/", "\\") }
 
@@ -88,12 +90,18 @@ pub fn App.place(mut a: App, move file: Loaded) {
         .Ok(d) => {
             let mixed = d.mixed
             let eol = d.eol
+            let large = false
+            if a.as_page && found && d.lang == MARKDOWN && !(d.buf.lines.len() == 1 && d.buf.lines[0].is_empty()) {
+                large = d.stamp.len > PAGE_FILE
+                d.reading = !large
+            }
             if a.is_blank(a.tab) { a.docs[a.tab] = move d } else {
                 a.docs.push(move d)
                 a.tab = a.docs.len() - 1
             }
             a.show(a.tab)
             if !found { a.say("New file. It is created when you save", false) }
+            if large { a.say("This file is large, so it opens as text. Show page can take a while", false) }
             if mixed { a.say("Mixed line endings. Saving makes them all ${eol.label()}", false) }
         }
     }
@@ -170,10 +178,20 @@ pub fn App.check_disk(mut a: App) needs { std.sys.Fs } {
     if a.docs[t].path.is_empty() || a.docs[t].stamp == no_stamp() || a.docs[t].stale || !(a.ask is .None) { return }
     let .Some(now) = stamp(a.docs[t].path) else { return }
     if now == a.docs[t].stamp { return }
+    // The other program may still be writing. Wait until two checks in a row see the same file.
+    if now != a.docs[t].next_stamp {
+        a.docs[t].next_stamp = now
+        return
+    }
     if a.docs[t].dirty() {
         a.docs[t].stale = true
         a.say("${a.docs[t].name} was changed by another program", true)
+    } else if read_file(a.docs[t].path) is .Err(why) {
+        // Some programs lock the file for a moment, so it is tried again before anything is said.
+        a.docs[t].misses += 1
+        if a.docs[t].misses == 6 { a.say(why, true) }
     } else {
+        a.docs[t].misses = 0
         a.reload(t)
         a.say("${a.docs[t].name} was changed by another program and has been read again", false)
     }
@@ -194,16 +212,68 @@ priv fn App.follow_out(mut a: App, link: str) needs { std.sys.Fs, ui.desktop.Hos
         return
     }
     if near_path(a.docs[a.tab].path, link) is .Some(path) {
-        if (try std.sys.Fs.exists(path)).ok().unwrap_or(false) { a.open(path) } else { a.say("There is no file called $link", true) }
+        if through_link(a.docs[a.tab].path, path) {
+            a.say("Kvasir does not follow a shortcut to another folder from a page", true)
+            return
+        }
+        if !(try std.sys.Fs.exists(path)).ok().unwrap_or(false) {
+            a.say("There is no file called $link", true)
+            return
+        }
+        let count = a.docs.len()
+        a.open(path)
+        let t = a.tab
+        if a.docs[t].lang != MARKDOWN || !same_path(a.docs[t].path, path) { return }
+        // From one page to the next, also when files otherwise open as text.
+        if a.docs.len() > count && a.docs[t].stamp.len <= PAGE_FILE { a.docs[t].reading = true }
+        let s: [u8] = link
+        let hash = std.bytes.find_byte(s, 0, s.len(), '#')
+        if hash + 1 >= s.len() || !a.docs[t].reads() { return }
+        if a.docs[t].page.made { a.follow(link[hash..].clone()) } else { a.docs[t].page_head = link[hash + 1..].clone() }
     } else { a.say("Kvasir does not open this kind of link", true) }
+}
+
+/// The value of a digit in base 16, or 99.
+priv fn digit(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u64() }
+    let small = if c >= 'A' && c <= 'F' { c + 32 } else { c }
+    if small >= 'a' && small <= 'f' { (small - 'a').to_u64() + 10 } else { 99 }
+}
+
+/// An address with `%20` and the like turned into the characters they stand for.
+pub fn plain_address(text: str) -> str {
+    if !text.contains("%") { return text.clone() }
+    let s: [u8] = text
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '%' && i + 2 < s.len() && digit(s[i + 1]) < 16 && digit(s[i + 2]) < 16 {
+            out.push((digit(s[i + 1]) * 16 + digit(s[i + 2])).to_u8())
+            i += 3
+        } else {
+            out.push(s[i])
+            i += 1
+        }
+    }
+    (try std.text.from_utf8_slice(out)).ok().unwrap_or(text.clone())
+}
+
+/// Names that Windows keeps for devices, whatever comes after the dot. Reading one can stop the app.
+priv fn is_device(name: str) -> bool {
+    let s: [u8] = name
+    let stem = name[..std.bytes.find_byte(s, 0, s.len(), '.')].trim().lower()
+    for bad in ["con", "prn", "aux", "nul", "conin$$", "conout$$"] { if stem == bad { return true } }
+    let t: [u8] = stem
+    t.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && t[3] >= '0' && t[3] <= '9'
 }
 
 /// The file that a link names, seen from the file it stands in. Only links that start from there count:
 /// one to another computer or drive must not be opened because of a click in a text.
 pub fn near_path(from: str, link: str) -> Option<str> {
     let bytes: [u8] = link
-    let name = link[..std.bytes.find_byte(bytes, 0, bytes.len(), '#')].clone().replace("%20", " ")
-    if name.is_empty() || name.starts_with("/") || name.contains("\\") || name.contains(":") || name.contains("%") { return .None }
+    let name = link[..std.bytes.find_byte(bytes, 0, bytes.len(), '#')].clone()
+    name = plain_address(name)
+    if name.is_empty() || name.starts_with("/") || name.contains("\\") || name.contains(":") || name.contains("\0") { return .None }
     let line = if from.contains("\\") { "\\" } else { "/" }
     // A file from the command line can have a path that starts in the working folder, which is "" here.
     let loose = !from.is_empty() && !from.starts_with("/") && !from.starts_with("\\") && !from.contains(":")
@@ -211,6 +281,7 @@ pub fn near_path(from: str, link: str) -> Option<str> {
     if loose && (at is .None || at == .Some(".")) { at = .Some("") }
     for part in name.split("/") {
         if part.is_empty() || part == "." { continue }
+        if is_device(part) { return .None }
         let .Some(dir) = at else { return .None }
         let above = loose && (dir.is_empty() || dir == ".." || dir.ends_with("/..") || dir.ends_with("\\.."))
         at = if part != ".." || above {

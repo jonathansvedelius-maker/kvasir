@@ -1,7 +1,7 @@
 /// Development only: renders the app offscreen to PNG files. `blood build kvasir.shots.main -o shots.exe`
 namespace kvasir
 
-fn shot(mut a: App, w_pt: f32, h_pt: f32, out: str) -> bool needs { ui.WindowHost } {
+fn shot(mut a: App, w_pt: f32, h_pt: f32, out: str) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
     let sh = ui.Window.open(w_pt, h_pt, "shot", if a.is_dark() { .Dark } else { .Light }, ui.SurfaceMode.Headless)
     if !sh.is_open() { return false }
     defer sh.close()
@@ -12,6 +12,17 @@ fn shot(mut a: App, w_pt: f32, h_pt: f32, out: str) -> bool needs { ui.WindowHos
     a.h = h_pt
     let w = ui.Scene.new<Msg>(w_pt, h_pt)
     w.prefer(.Instant)
+    let _ = sh.font(SLANT, if mac() { "HelveticaNeue-Italic" } else { "SegoeUI-Italic" }, 0)
+    // The pictures belong to the window, and every shot has a window of its own.
+    a.pics.clear()
+    a.sky = .None
+    if a.docs[a.tab].reads() {
+        a.docs[a.tab].page = Page {}
+        a.make_page(sh)
+        a.read_pics(mut sh, 5000)
+        a.make_page(sh)
+        let _ = a.light_sky(mut sh, 0, true)
+    }
     for _i in 0..3u64 {
         a.docs[a.tab].y = a.docs[a.tab].goal
         a.prepare()
@@ -24,8 +35,8 @@ fn shot(mut a: App, w_pt: f32, h_pt: f32, out: str) -> bool needs { ui.WindowHos
 
 namespace kvasir.shots
 
-/// Arguments: folder for the images, then three files to open.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+/// Arguments: folder for the images, then three files to open, and a Markdown file for shots of a page.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
     if args.len() < 4 { return 2 }
     let dir = args[0].clone()
@@ -74,5 +85,31 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         ok = kvasir.shot(mut a, 1200.0, 760.0, "$dir/settings.png") && ok
         ok = kvasir.shot(mut a, 460.0, 640.0, "$dir/settings-small.png") && ok
     }
+    if args.len() > 4 { provide { ui.WindowHost } {
+        let a = kvasir.App.new()
+        a.open(args[4])
+        a.note = ""
+        for i in 0..a.themes.len() {
+            a.theme = i
+            ok = kvasir.shot(mut a, 1100.0, 800.0, "$dir/page-$i.png") && ok
+        }
+        for i in [2u64, 6u64] {
+            a.theme = i
+            a.docs[0].goal = 620.0
+            a.run(.Find)
+            a.input = kvasir.Buffer.from_text("")
+            for c in ["l", "j", "u", "s"] { a.update(.Text { text: c.clone() }) }
+            ok = kvasir.shot(mut a, 1100.0, 800.0, "$dir/page-find-$i.png") && ok
+            a.update(.Key { key: .Escape, mods: ui.Mods {} })
+            a.docs[0].goal = 100_000.0
+            ok = kvasir.shot(mut a, 1100.0, 800.0, "$dir/page-end-$i.png") && ok
+            a.run(.SelectAll)
+            a.docs[0].goal = 260.0
+            ok = kvasir.shot(mut a, 460.0, 700.0, "$dir/page-small-$i.png") && ok
+            a.docs[0].mark = kvasir.Pos {}
+            a.docs[0].spot = kvasir.Pos {}
+            a.docs[0].goal = 0.0
+        }
+    } }
     if ok { 0 } else { 1 }
 }

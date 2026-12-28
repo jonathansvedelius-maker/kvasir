@@ -2,6 +2,8 @@ namespace kvasir
 
 priv fn blocks_of(text: str) -> Vec<Block> { read_page(split_lines(text)) }
 
+priv fn bits_of(line: str, level: u64) -> Vec<Bit> { bits_with(line, level, Map.new<str, str>()) }
+
 priv fn reader(text: str) -> App {
     let a = App.new()
     a.docs[0].load("docs/a.md", Decoded { text: text.clone(), encoding: .Utf8, eol: .Lf })
@@ -96,7 +98,7 @@ test "the page scrolls, goes back to the same place and never changes the text" 
     // A command that works on the text shows the text first.
     a.run(.TogglePage)
     lay(mut a)
-    a.run(.Find)
+    a.run(.Replace)
     assert !a.docs[0].reads() && a.panel is .Find
 }
 
@@ -123,7 +125,8 @@ test "links to files stay near the file and never go to another computer" {
     assert near_path("C:/w/docs/a.md", "b%20c.md#top") == .Some("C:/w/docs/b c.md")
     assert near_path("C:/w/docs/a.md", "../b.md") == .Some("C:/w/b.md") && near_path("C:/w/docs/a.md", "./c/b.md") == .Some("C:/w/docs/c/b.md")
     assert near_path("C:\\w\\docs\\a.md", "./b.md") == .Some("C:\\w\\docs\\b.md")
-    for bad in ["//server/x.md", "/etc/x", "\\\\server\\x", "C:/x.md", "file:///x", "javascript:x", "#top", "%5C%5Cserver"] { assert near_path("C:/w/docs/a.md", bad) is .None }
+    assert near_path("C:/w/docs/a.md", "r%C3%A4ka.png") == .Some("C:/w/docs/räka.png") && near_path("C:/w/a.md", "50%.md") == .Some("C:/w/50%.md")
+    for bad in ["CON", "x/nul.png", "aux", "com1.txt", "a%00.png", "%2Fetc/x", "C%3A/x", "https://x.se/a.png", "/etc/x", "\\\\server\\x", "C:/x.md", "file:///x", "javascript:x", "#top", "%5C%5Cserver"] { assert near_path("C:/w/docs/a.md", bad) is .None }
     assert near_path("", "b.md") is .None
 }
 
@@ -190,4 +193,160 @@ test "code in a quote ends with the quote" {
     assert c.len() == 2 && c[0].part is .Code && c[1].part == .Head(1)
     let d = blocks_of(">     code\n    more\n")
     assert d.len() == 2 && d[0].quote == 1 && d[1].quote == 0
+}
+
+priv fn page_of(text: str) -> App {
+    let a = reader(text)
+    a.run(.TogglePage)
+    lay(mut a)
+    a.prepare()
+    a
+}
+
+test "links and pictures can have their address further down" {
+    let b = blocks_of("See [the docs][Docs] and [docs]. ![Logo][pic] [none][x]\n\n[docs]: https://x.se/a \"Title\"\n[pic]: <my logo.png>\n")
+    assert b.len() == 1
+    let bits = b[0].bits
+    assert bits[1].text == "the docs" && bits[1].link == "https://x.se/a" && bits[3].text == "docs" && bits[3].link == "https://x.se/a"
+    assert bits[5].pic == "my logo.png" && plain(bits).ends_with("[none][x]")
+    // Inside code it is text.
+    let c = blocks_of("```\n[a]: b\n```\n\n[a]\n")
+    assert c[0].code[0] == "[a]: b" && c[1].bits[0].link.is_empty()
+}
+
+test "numbered lists count on from the first number" {
+    let b = blocks_of("3. a\n3. b\n   1. c\n   1. d\n9. e\n\ntext\n\n1. f\n1) g\n")
+    let marks = ""
+    for x in b { marks.push("${x.mark} ") }
+    assert marks == "3. 4. 1. 2. 5.  1. 1) "
+}
+
+test "settings at the top end with dashes or dots, and a line is not settings" {
+    let a = blocks_of("---\ntitle: A\n...\n\ntext\n")
+    assert a.len() == 2 && a[0].part is .Code && a[0].code.len() == 1
+    let b = blocks_of("---\n\ntext\n\n---\n")
+    assert b[0].part is .Rule && b[1].part is .Text
+}
+
+test "characters can be written as names and numbers" {
+    let b = bits_of("&copy; &#229; &#xE4; &ouml; &nope; &#0; &", 0)
+    assert plain(b) == "© å ä ö &nope; &#0; &"
+}
+
+test "headings with the same name have links of their own" {
+    let a = page_of("# A b\n\n## A b\n\n## A b\n")
+    assert a.docs[0].page.heads[0].0 == "a-b" && a.docs[0].page.heads[1].0 == "a-b-1" && a.docs[0].page.heads[2].0 == "a-b-2"
+    let b = page_of("${"text\n\n".repeat(80)}## Så här\n${"\ntext\n".repeat(80)}")
+    b.follow("#s%C3%A5-h%C3%A4r")
+    assert b.docs[0].goal > 500.0
+}
+
+test "columns in a table stand left, in the middle and right" {
+    let b = blocks_of("| a | b | c |\n|:--|:-:|--:|\n| long text | long text | long text |\n")
+    assert b[0].sides.len() == 3 && b[0].sides[0] is .Left && b[0].sides[1] is .Middle && b[0].sides[2] is .Right
+    let a = page_of("| a | b | c |\n|---|:-:|--:|\n| wide text here | wide text here | wide text here |\n")
+    let left: Vec<f32> = []
+    let walls: Vec<f32> = []
+    for p in a.docs[0].page.pieces { if p.text.len() == 1 { left.push(p.x) } }
+    for f in a.docs[0].page.forms { if f.shape is .Wall { walls.push(f.x) } }
+    assert left.len() == 3 && walls.len() == 2
+    assert left[1] > walls[0] + 20.0 && left[2] > walls[1] + 40.0 && left[0] < walls[0] - 40.0
+}
+
+test "text can be found across its looks, and the hits can be stepped through" {
+    let a = page_of("One **two** three\n\n${"filler\n\n".repeat(60)}one *two* three\n\n```\none two\n```\n")
+    a.run(.Find)
+    for c in ["o", "n", "e", " ", "t", "w", "o"] { a.update(.Text { text: c.clone() }) }
+    assert a.docs[0].reads() && a.hits.len() == 3 && a.hit_no() == 1
+    a.run(.FindNext)
+    assert a.hit_no() == 2 && a.docs[0].goal > 300.0
+    a.run(.FindNext)
+    a.run(.FindNext)
+    assert a.hit_no() == 1
+    a.run(.FindPrev)
+    assert a.hit_no() == 3
+    let (from, to) = a.sel()
+    assert a.docs[0].page.bands(from, to, 0.0, 1.0e9).len() == 1
+    a.update(.Key { key: .Escape, mods: ui.Mods {} })
+    assert a.panel is .None && a.docs[0].reads() && a.hits.is_empty() && !a.docs[0].dirty()
+}
+
+test "text on the page is selected with the mouse and copied without its marks" {
+    let a = page_of("# Head\n\nSome **bold** text\n\n- one\n- two\n\n| a | b |\n|---|---|\n| c | d |\n")
+    a.run(.Copy)
+    assert a.fx.is_empty()
+    a.run(.SelectAll)
+    a.run(.Copy)
+    assert a.fx[0] == .Copy { text: "Head\n\nSome bold text\n\none\ntwo\n\na\tb\nc\td" }
+    a.fx.clear()
+    let k: u64 = 0
+    for i in 0..a.docs[0].page.pieces.len() { if a.docs[0].page.pieces[i].text == "bold" { k = i } }
+    let (x, y, w, h) = (a.docs[0].page.pieces[k].x, a.docs[0].page.pieces[k].y, a.docs[0].page.pieces[k].w, a.docs[0].page.pieces[k].h)
+    a.update(.Down { x: x + w * 0.5, y: y + h * 0.5, clicks: 2, shift: false })
+    a.run(.Copy)
+    assert a.fx[0] == .Copy { text: "bold" }
+    a.fx.clear()
+    a.update(.Down { x: x + 0.5, y: y + h * 0.5, clicks: 1, shift: false })
+    a.update(.Drag { x: x + 900.0, y: y + h * 0.5 })
+    a.update(.Release)
+    a.run(.Copy)
+    assert a.fx[0] == .Copy { text: "bold text" }
+}
+
+test "a click follows a link, and dragging over it selects its text" {
+    let a = page_of("[a long link](https://x.se) end\n")
+    let (x, y) = (a.docs[0].page.pieces[0].x, a.docs[0].page.pieces[0].y)
+    assert a.hot_at(x + 2.0, y + 8.0) is .Link && a.hot_at(5.0, 5.0) is .None
+    a.update(.Down { x: x + 2.0, y: y + 8.0, clicks: 1, shift: false })
+    a.update(.Release)
+    assert a.fx[0] == .Follow { link: "https://x.se" }
+    a.fx.clear()
+    a.update(.Down { x: x + 1.0, y: y + 8.0, clicks: 1, shift: false })
+    a.update(.Drag { x: x + 60.0, y: y + 8.0 })
+    a.update(.Release)
+    assert a.fx.is_empty() && a.sel().0 != a.sel().1
+    a.update(.Middle { x: x + 2.0, y: y + 8.0 })
+    assert a.fx[0] == .Follow { link: "https://x.se" }
+}
+
+test "code is copied without the line break at the end" {
+    let a = page_of("```sh\nnpm install\nnpm test\n\n```\n\n```\n```\n")
+    assert a.docs[0].page.codes.len() == 1
+    a.update(.CopyCode(0))
+    assert a.fx[0] == .Copy { text: "npm install\nnpm test" } && a.copied_ms == 2000
+    let _ = a.tick(2100)
+    assert a.copied_ms == 0
+    a.update(.CopyCode(7))
+    assert a.fx.len() == 1
+}
+
+test "pictures get their place, small ones in the line, and the others keep their name" {
+    let b = blocks_of("![big](big.png)\n\nText ![small](s.png) goes on ![gone](gone.png)\n")
+    assert pictures(b).len() == 3
+    let sizes = Map.new<str, (f32, f32)>()
+    sizes.insert("big.png", (1520.0, 400.0))
+    sizes.insert("s.png", (40.0, 16.0))
+    let p = lay_page(b, page_words(b, 14.0), sizes, 0.6, 900.0, 14.0)
+    assert p.spots.len() == 2 && p.spots[0].w == PAGE_W && p.spots[0].h == 200.0
+    assert p.spots[1].x > p.pieces[0].x && p.spots[1].y >= p.pieces[0].y && p.pieces[0].y > p.spots[0].y + p.spots[0].h
+    assert p.rows[p.rows.len() - 1] == "Text  goes on Image: gone"
+}
+
+test "a page asks for the pictures next to the file and never for others" {
+    let a = page_of("![a](a.png) ![a](a.png) ![b](https://x.se/b.png) ![c](//server/c.png) ![d](/d.png) ![e](file:///e.png) ![f](../f.png)\n")
+    a.want.sort()
+    assert a.want.len() == 2 && a.want[0] == "docs/a.png" && a.want[1] == "f.png"
+}
+
+test "the northern lights are a whole picture that moves, with a calm column under the text" {
+    let one = sky_pixels(true, 0x131A2B, 0.0, 1100.0, 700.0)
+    assert one.len() == SKY_W * SKY_H * 4
+    let two = sky_pixels(true, 0x131A2B, 20.0, 1100.0, 700.0)
+    assert one != two
+    let row = 12 * SKY_W * 4
+    // Red of the middle is close to the background, and green at the left edge is not.
+    let mid = row + SKY_W / 2 * 4
+    assert one[mid] >= 0x10 && one[mid] <= 0x18 && one[row + 1] > 0x1A + 10
+    let day = sky_pixels(false, 0xEBEFF5, 0.0, 400.0, 900.0)
+    assert day.len() == one.len() && day[mid] > 200
 }
