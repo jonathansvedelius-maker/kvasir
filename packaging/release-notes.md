@@ -2,12 +2,8 @@ A code editor for Windows and Mac that opens `.env` files directly.
 
 New in this version:
 
-- Right-click in the text to cut, copy, paste and more. Right-click a tab to close it. On a Mac, Control and click works too.
-- Tabs keep names you can read. Files that do not fit are behind a button beside the tabs.
-- If another program has changed a file, Enter no longer saves over that version.
-- Closing a tab no longer marks the file beside it as unsaved.
-- Lists fit small windows and show when there is more to scroll to.
-- Shorter texts, and warnings that are easier to see.
+- Files in the language Skimra (`.skim`) open in colour.
+- Code blocks in Markdown now have colours for C#, Java, Go, PHP, Ruby, PowerShell, Batch, Dockerfile, Lua, Makefile and Skimra too.
 
 **Windows 10 and 11:** download the `setup.exe` file and run it. It needs no administrator rights. The app is not signed, so Windows may warn you. Choose **More info**, then **Run anyway**.
 
