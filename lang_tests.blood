@@ -28,7 +28,7 @@ test "files get their language" {
     let long = "å".repeat(400)
     assert detect("notes", "<!DOCTYPE HTML>$long") == 7 && detect("notes", "#!/bin/sh $long") == 22
     assert detect("notes", "#!$long sh") == PLAIN && detect("notes", "x$long") == PLAIN
-    assert lang(LANGS - 1).name == "Makefile"
+    assert lang(LANGS - 1).name == "Skimra" && lang(detect("a/courses.skim", "")).name == "Skimra"
 }
 
 test "env lines are coloured" {
@@ -56,6 +56,27 @@ test "marks without an end stay plain in Markdown" {
     assert tones(6, "**a** [b](c) **d [e") == "**a**:Type  :Plain [b](c):Function  **d [e:Plain "
     assert tones(6, "[a [b](c [d") == "[a [b](c [d:Plain "
     assert tones(6, "[a **b** [c](d)") == "[a **b** [c](d):Function "
+}
+
+test "Skimra is coloured by where a word stands" {
+    assert tones(35, "data Child \"Barn\" { // x") == "data:Keyword Child:Type \"Barn\":StringLit {:Punctuation // x:Comment "
+    assert tones(35, "name: public Text") == "name:Property ::Operator public:Constant Text:Type "
+    assert tones(35, "phone \"Telefon\": optional Text") == "phone:Property \"Telefon\":StringLit ::Operator optional:Constant Text:Type "
+    assert tones(35, "phone number") == "phone:Keyword number:Plain " && tones(35, "text phone") == "text:Keyword phone:Plain "
+    assert tones(35, "uses Child.phone") == "uses:Keyword Child:Type .:Operator phone:Property "
+    assert tones(35, "keep 30 days after ended") == "keep:Keyword 30:Number days:Keyword after:Keyword ended:Plain "
+    assert tones(35, "\"{name} {f(\"}\")} å\"") == "\":StringLit {name}:Variable  :StringLit {f(\"}\")}:Variable  å\":StringLit "
+    assert tones(35, "day < 2026-12-24") == "day:Plain <:Operator 2026-12-24:Number " && tones(35, "18:30") == "18:30:Number "
+    assert tones(35, "a /* b") == "a:Plain /:Operator *:Operator b:Plain "
+}
+
+test "code in Markdown can be any language in the list" {
+    assert tones(6, "```skim\ndata A\n```\n# T") == "```:Punctuation skim:Type data:Keyword A:Type ```:Punctuation # T:Keyword "
+    assert tones(6, "``` Skimra title\ndata A").contains("data:Keyword")
+    assert tones(6, "```csharp\n/* a\nb */ if\n```").len() > 0
+    assert tones(6, "```cs\n/* a\nif */ if\n```").contains("if */:Comment if:Keyword")
+    assert tones(6, "```nothing\ndata A\n```").contains("data A:StringLit")
+    assert fenced("") == PLAIN && fenced("env") == PLAIN && fenced("go") == 27
 }
 
 /// Whatever the text, spans must be in order, inside the line and on character edges.

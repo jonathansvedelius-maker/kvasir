@@ -12,7 +12,7 @@ vue svelte astro cshtml
 xml xaml plist xsd xsl resx
 css scss sass less
 js mjs cjs jsx ts cts tsx
-pyi rs blood
+pyi rs blood skim
 c h cpp cc cxx hpp hxx ino
 swift kt kts java gradle groovy go cs csx
 php phtml rb rake gemspec lua
