@@ -22,7 +22,7 @@ pub const PLAIN: u64 = 0
 pub const ENV: u64 = 1
 pub const JSON: u64 = 2
 pub const MARKDOWN: u64 = 6
-pub const LANGS: u64 = 35
+pub const LANGS: u64 = 36
 
 pub fn lang(ix: u64) -> Lang {
     match ix {
@@ -60,6 +60,7 @@ pub fn lang(ix: u64) -> Lang {
         32 => Lang { name: "Dockerfile", kind: .Table, hint: "docker", comment: "#", files: "dockerfile containerfile", words: "from as run cmd label expose env add copy entrypoint volume user workdir arg onbuild stopsignal healthcheck shell maintainer" }
         33 => Lang { name: "Lua", kind: .Table, hint: "lua", comment: "--", files: "lua", words: "and break do else elseif end false for function goto if in local nil not or repeat return then true until while" }
         34 => Lang { name: "Makefile", kind: .Table, hint: "make", comment: "#", files: "makefile mk gnumakefile", words: "include define endef ifdef ifndef ifeq ifneq else endif export override" }
+        35 => Lang { name: "Skimra", kind: .Table, hint: "skim", comment: "//", files: "skim", braces: true, words: "app language theme roles space front terms receiver purpose data fn screen api and or not has if else return let list form button change remove add heading text warning phone email map open print export search check unique shown reason basis uses who to for where by down empty asks as keep days create question receipt may see cancel color font density design history with places each steps seen changed invites send file image after" }
         _ => Lang { name: "Plain text", kind: .Plain, files: "txt log text" }
     }
 }
@@ -116,12 +117,53 @@ pub fn detect(path: str, first: str) -> u64 {
     PLAIN
 }
 
+/// The language after the marks that open code in Markdown, when it is one with a word list. Otherwise `PLAIN`,
+/// and the `syntax` package answers for it.
+pub fn fenced(tag: str) -> u64 {
+    let end = skip_word(tag)
+    let name = tag[..end].lower()
+    if name.is_empty() { return PLAIN }
+    for i in 0..LANGS {
+        let l = lang(i)
+        if l.kind is .Table && (l.hint == name || l.name.lower() == name || has_word(l.files, name)) { return i }
+    }
+    PLAIN
+}
+
+priv fn skip_word(tag: str) -> u64 {
+    let s: [u8] = tag
+    let i: u64 = 0
+    while i < s.len() && s[i] != ' ' && s[i] != '\t' && s[i] != '{' && s[i] != ',' { i += 1 }
+    i
+}
+
 /// What a line inherits from the line above.
 @derive(Eq)
 pub struct LineState {
     lexer: syntax.Lexer
     /// Meaning depends on the language. Zero is ordinary text.
     mode: u8 = 0
+    /// The language of code in Markdown when it has a word list, and the mode that it is in.
+    inner: u64 = 0
+    inner_mode: u8 = 0
+}
+
+/// What code in Markdown starts with.
+pub fn LineState.code(tag: str) -> LineState {
+    let lexer = syntax.start(tag)
+    let inner = if lexer.language is .Plain { fenced(tag) } else { PLAIN }
+    LineState { lexer, inner }
+}
+
+/// Colours one line of code in Markdown.
+pub fn lex_code(mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
+    if st.inner == PLAIN {
+        syntax.lex_line(mut st.lexer, line, mut out)
+        return
+    }
+    let code = LineState { lexer: st.lexer, mode: st.inner_mode }
+    lex_table(lang(st.inner), mut code, line, mut out)
+    st.inner_mode = code.mode
 }
 
 priv const COMMENT: u8 = 1
@@ -322,13 +364,75 @@ priv fn lex_ini(line: str, mut out: Vec<syntax.Span>) {
 // ---- Languages described by a word list
 
 priv fn block_marks(l: Lang) -> (str, str) {
-    if l.comment == "//" { return ("/*", "*/") }
+    if l.comment == "//" && l.hint != "skim" { return ("/*", "*/") }
     if l.hint == "ps1" { return ("<#", "#>") }
     if l.hint == "lua" { return ("--[[", "]]") }
     ("", "")
 }
 
+/// Text in Skimra ends at a quote that is not inside `{ }`, and what is inside them is shown as a value.
+/// Gives where it ends, and whether a `{` on the line has no end. Then the line is not searched for one again.
+priv fn skim_text(s: [u8], from: u64, unclosed: bool, mut out: Vec<syntax.Span>) -> (u64, bool) {
+    let start = from
+    let i = from + 1
+    let no_end = unclosed
+    while i < s.len() {
+        if s[i] == '\\' {
+            i += 2
+            continue
+        }
+        if s[i] == '"' {
+            put(mut out, start, i + 1, .StringLit)
+            return (i + 1, no_end)
+        }
+        if s[i] == '{' && !no_end {
+            let e = i + 1
+            while e < s.len() && s[e] != '}' {
+                e = if s[e] == '"' { quoted(s, e + 1, '"', true).0 } else { e + 1 }
+            }
+            if e < s.len() {
+                put(mut out, start, i, .StringLit)
+                put(mut out, i, e + 1, .Variable)
+                start = e + 1
+                i = e
+            } else {
+                no_end = true
+            }
+        }
+        i += 1
+    }
+    put(mut out, start, s.len(), .StringLit)
+    (s.len(), no_end)
+}
+
+/// In Skimra a field can be called `phone` or `days`, which are also words in the language. Where it stands decides.
+priv fn skim_tone(l: Lang, line: str, from: u64, to: u64) -> syntax.Tone {
+    let s: [u8] = line
+    let word = line[from..to].clone()
+    let next = skip_space(s, to)
+    if from > 0 && s[from - 1] == '.' { return .Property }
+    if next < s.len() && s[next] == ':' { return .Property }
+    if next < s.len() && s[next] == '"' {
+        let after = skip_space(s, quoted(s, next + 1, '"', true).0)
+        if after < s.len() && s[after] == ':' { return .Property }
+    }
+    // `public` is what whoever reads the file has to look for, so it does not look like the other words.
+    if has_word("public personal optional true false none today now me it anyone", word) { return .Constant }
+    if has_word(l.words, word) {
+        let before = from
+        while before > 0 && (s[before - 1] == ' ' || s[before - 1] == '\t') { before -= 1 }
+        let first = before == 0 || s[before - 1] == '{' || s[before - 1] == '}'
+        if has_word("phone email map image file", word) && !first { return .Plain }
+        if word == "days" && (before == 0 || !is_digit(s[before - 1])) { return .Plain }
+        return .Keyword
+    }
+    if next < s.len() && s[next] == '(' { return .Function }
+    if s[from] >= 'A' && s[from] <= 'Z' { return .Type }
+    .Plain
+}
+
 priv fn word_tone(l: Lang, line: str, from: u64, to: u64) -> syntax.Tone {
+    if l.hint == "skim" { return skim_tone(l, line, from, to) }
     let s: [u8] = line
     let word = line[from..to].clone()
     let fold = l.hint == "ps1" || l.hint == "bat" || l.hint == "docker"
@@ -355,6 +459,7 @@ priv fn lex_table(l: Lang, mut st: LineState, line: str, mut out: Vec<syntax.Spa
     let i: u64 = 0
     let ps = l.hint == "ps1"
     let bat = l.hint == "bat"
+    let no_end = false
     let (open, close) = block_marks(l)
     if st.mode == COMMENT {
         let .Some(e) = find_from(line, close, 0) else {
@@ -390,6 +495,11 @@ priv fn lex_table(l: Lang, mut st: LineState, line: str, mut out: Vec<syntax.Spa
         } else if (i == 0 || !is_word(s[i - 1])) && line_comment_at(l, line[i..]) {
             e = s.len()
             tone = .Comment
+        } else if c == '"' && l.hint == "skim" {
+            let (at, none) = skim_text(s, i, no_end, mut out)
+            i = at
+            no_end = none
+            continue
         } else if c == '"' || (c == '\'' && !bat) {
             let (at, _) = quoted(s, i + 1, c, !ps && !bat)
             e = at
@@ -402,6 +512,13 @@ priv fn lex_table(l: Lang, mut st: LineState, line: str, mut out: Vec<syntax.Spa
             if !closed { st.mode = BACKTICK }
         } else if is_digit(c) {
             while e < s.len() && (is_word(s[e]) || (s[e] == '.' && e + 1 < s.len() && is_digit(s[e + 1]))) { e += 1 }
+            // 2026-12-24 and 18:30 are one value each.
+            if l.hint == "skim" {
+                while e + 1 < s.len() && is_digit(s[e + 1]) && ((s[e] == '-' && (e - i == 4 || e - i == 7)) || (s[e] == ':' && e - i == 2)) {
+                    e += 1
+                    while e < s.len() && is_digit(s[e]) { e += 1 }
+                }
+            }
             tone = .Number
         } else if (c == '$' || c == '@') && e < s.len() && (is_word(s[e]) || s[e] == '(' || s[e] == '{') {
             if s[e] == '(' || s[e] == '{' { e += 1 }
@@ -599,18 +716,18 @@ priv fn lex_markdown(mut st: LineState, line: str, mut out: Vec<syntax.Span>) {
         if fence {
             put(mut out, 0, s.len(), .Punctuation)
             st.mode = 0
-        } else if st.lexer.language is .Plain {
+        } else if st.lexer.language is .Plain && st.inner == PLAIN {
             put(mut out, 0, s.len(), .StringLit)
         } else {
-            syntax.lex_line(mut st.lexer, line, mut out)
+            lex_code(mut st, line, mut out)
         }
         return
     }
     if fence {
         put(mut out, 0, i + 3, .Punctuation)
         put(mut out, i + 3, s.len(), .Type)
+        st = LineState.code(line[i + 3..].trim())
         st.mode = FENCE
-        st.lexer = syntax.start(line[i + 3..])
         return
     }
     put(mut out, 0, i, .Space)

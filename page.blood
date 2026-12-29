@@ -962,7 +962,7 @@ priv fn Page.code(mut p: Page, ratio: f32, b: Block, x: f32, y0: f32, width: f32
     let y = y0 + 11.0
     let back = p.forms.len()
     p.forms.push(Form { x, y: y0, w: width, h: 0.0, shape: .Back })
-    let st = syntax.start(b.hint)
+    let st = LineState.code(b.hint)
     let spans: Vec<syntax.Span> = []
     let first = true
     for line in b.code {
@@ -971,7 +971,7 @@ priv fn Page.code(mut p: Page, ratio: f32, b: Block, x: f32, y0: f32, width: f32
         let row = p.rows.len() - 1
         p.rows[row].push(line)
         spans.clear()
-        if line.len() <= REACH { syntax.lex_line(mut st, line, mut spans) }
+        if line.len() <= REACH { lex_code(mut st, line, mut spans) }
         if spans.is_empty() && !line.is_empty() { spans.push(syntax.Span { start: 0, end: line.len(), tone: .Plain }) }
         let col: u64 = 0
         for sp in spans {
