@@ -67,6 +67,12 @@ test "Skimra is coloured by where a word stands" {
     assert tones(35, "keep 30 days after ended") == "keep:Keyword 30:Number days:Keyword after:Keyword ended:Plain "
     assert tones(35, "\"{name} {f(\"}\")} å\"") == "\":StringLit {name}:Variable  :StringLit {f(\"}\")}:Variable  å\":StringLit "
     assert tones(35, "day < 2026-12-24") == "day:Plain <:Operator 2026-12-24:Number " && tones(35, "18:30") == "18:30:Number "
+    // One that has no end is text, and so is what follows it.
+    assert tones(35, "\"{a} {b {c\"") == "\":StringLit {a}:Variable  {b {c\":StringLit "
+    let many = "{".repeat(19_000)
+    assert tones(35, "\"$many") == "\"$many:StringLit "
+    let short = "\"{\"".repeat(6_000)
+    assert tones(35, short).ends_with("\"{\":StringLit ")
     assert tones(35, "a /* b") == "a:Plain /:Operator *:Operator b:Plain "
 }
 

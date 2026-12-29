@@ -371,9 +371,11 @@ priv fn block_marks(l: Lang) -> (str, str) {
 }
 
 /// Text in Skimra ends at a quote that is not inside `{ }`, and what is inside them is shown as a value.
-priv fn skim_text(s: [u8], from: u64, mut out: Vec<syntax.Span>) -> u64 {
+/// Gives where it ends, and whether a `{` on the line has no end. Then the line is not searched for one again.
+priv fn skim_text(s: [u8], from: u64, unclosed: bool, mut out: Vec<syntax.Span>) -> (u64, bool) {
     let start = from
     let i = from + 1
+    let no_end = unclosed
     while i < s.len() {
         if s[i] == '\\' {
             i += 2
@@ -381,9 +383,9 @@ priv fn skim_text(s: [u8], from: u64, mut out: Vec<syntax.Span>) -> u64 {
         }
         if s[i] == '"' {
             put(mut out, start, i + 1, .StringLit)
-            return i + 1
+            return (i + 1, no_end)
         }
-        if s[i] == '{' {
+        if s[i] == '{' && !no_end {
             let e = i + 1
             while e < s.len() && s[e] != '}' {
                 e = if s[e] == '"' { quoted(s, e + 1, '"', true).0 } else { e + 1 }
@@ -393,12 +395,14 @@ priv fn skim_text(s: [u8], from: u64, mut out: Vec<syntax.Span>) -> u64 {
                 put(mut out, i, e + 1, .Variable)
                 start = e + 1
                 i = e
+            } else {
+                no_end = true
             }
         }
         i += 1
     }
     put(mut out, start, s.len(), .StringLit)
-    s.len()
+    (s.len(), no_end)
 }
 
 /// In Skimra a field can be called `phone` or `days`, which are also words in the language. Where it stands decides.
@@ -455,6 +459,7 @@ priv fn lex_table(l: Lang, mut st: LineState, line: str, mut out: Vec<syntax.Spa
     let i: u64 = 0
     let ps = l.hint == "ps1"
     let bat = l.hint == "bat"
+    let no_end = false
     let (open, close) = block_marks(l)
     if st.mode == COMMENT {
         let .Some(e) = find_from(line, close, 0) else {
@@ -491,7 +496,9 @@ priv fn lex_table(l: Lang, mut st: LineState, line: str, mut out: Vec<syntax.Spa
             e = s.len()
             tone = .Comment
         } else if c == '"' && l.hint == "skim" {
-            i = skim_text(s, i, mut out)
+            let (at, none) = skim_text(s, i, no_end, mut out)
+            i = at
+            no_end = none
             continue
         } else if c == '"' || (c == '\'' && !bat) {
             let (at, _) = quoted(s, i + 1, c, !ps && !bat)
